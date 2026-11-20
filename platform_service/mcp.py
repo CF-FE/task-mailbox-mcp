@@ -29,31 +29,36 @@ def add_tools(server, service, access, read, write):
             log_storage_failure(tool_name, uuid4().hex, error)
             raise ToolError("STORAGE_UNAVAILABLE: reconcile using the original IDs") from None
 
+    def query(tool_name, operation, *args, project_id):
+        caller = login()
+        return invoke(tool_name, lambda: operation(access.mcp_viewer_projects(caller, project_id), *args))
+
     @server.tool(annotations=read)
     def get_project_overview(project_id: Id, cursor: Cursor = "0", limit: int = 50) -> dict:
         """Get project metrics and task summaries for an authorized project."""
-        return invoke("get_project_overview", service.overview, access.viewer_projects(login()), project_id, cursor, limit)
+        return query("get_project_overview", service.overview, project_id, cursor, limit, project_id=project_id)
 
     @server.tool(annotations=read)
     def list_role_activity(project_id: Id, cursor: Cursor = "0", limit: int = 50) -> dict:
         """Read observed role activity and its evidence."""
-        return invoke("list_role_activity", service.roles, access.viewer_projects(login()), project_id, cursor, limit)
+        return query("list_role_activity", service.roles, project_id, cursor, limit, project_id=project_id)
 
     @server.tool(annotations=read)
     def get_task_trace(task_id: Id, project_id: Id | None = None,
                        cursor: Cursor = "0", limit: int = 50, execution_id: Id | None = None) -> dict:
         """Read reported, accepted and formal states with a paginated evidence timeline."""
-        return invoke("get_task_trace", service.trace, access.viewer_projects(login()), task_id, project_id, cursor, limit, execution_id)
+        return query("get_task_trace", service.trace, task_id, project_id, cursor, limit, execution_id,
+                     project_id=project_id)
 
     @server.tool(annotations=read)
     def get_workflow_run(run_id: Id, project_id: Id | None = None) -> dict:
         """Read the declared workflow nodes and dependencies."""
-        return invoke("get_workflow_run", service.workflow, access.viewer_projects(login()), run_id, project_id)
+        return query("get_workflow_run", service.workflow, run_id, project_id, project_id=project_id)
 
     @server.tool(annotations=read)
     def list_blockers(project_id: Id, cursor: Cursor = "0", limit: int = 50) -> dict:
         """Read observed blockers, handoff information, and evidence."""
-        return invoke("list_blockers", service.blockers, access.viewer_projects(login()), project_id, cursor, limit)
+        return query("list_blockers", service.blockers, project_id, cursor, limit, project_id=project_id)
 
     @server.tool(annotations=write)
     def publish_observation_batch(batch: dict) -> dict:

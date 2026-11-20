@@ -33,6 +33,7 @@ class ExecutionBinding(DTO):
 
 class SourceGrant(DTO):
     projects: set[Id] = Field(min_length=1)
+    all_projects: bool = False
     entity_types: set[Entity] = Field(min_length=1)
     authorities: set[Literal["self_report", "native_observation", "owner_decision", "formal_record"]] = Field(
         default_factory=lambda: {"self_report"}, min_length=1)
@@ -42,6 +43,11 @@ class SourceGrant(DTO):
 
     @model_validator(mode="after")
     def execution_credential(self):
+        if self.all_projects and (
+            not self.mcp_login or self.token_sha256 is not None or self.execution is not None
+            or self.authorities != {"self_report"}
+        ):
+            raise ValueError("all-project grants require an MCP-only self-report identity")
         if self.execution is not None and (
             self.mcp_login or self.authorities != {"self_report"}
             or self.projects != {self.execution.project_id}
@@ -49,6 +55,9 @@ class SourceGrant(DTO):
         ):
             raise ValueError("execution binding requires a dedicated HTTP self-report grant")
         return self
+
+    def permits_project(self, project_id):
+        return self.all_projects or project_id in self.projects
 
 
 class Policy(DTO):
@@ -119,12 +128,32 @@ class Access:
     def viewer_projects(self, login):
         return self.policy.viewers.get(login.casefold(), set()) if isinstance(login, str) else set()
 
+    def _mcp_all_projects(self, login):
+        return any(grant.all_projects and self._matches_mcp_login(grant, login)
+                   for grant in self.policy.sources.values())
+
+    def _configured_projects(self):
+        return set().union(self.policy.workflow_authors, *self.policy.viewers.values(),
+                           *(grant.projects for grant in self.policy.sources.values()))
+
+    def mcp_viewer_projects(self, login, project_id=None):
+        if not self._mcp_all_projects(login):
+            return self.viewer_projects(login)
+        if project_id is not None:
+            return {project_id}
+        with self.engine.connect() as conn:
+            observed = conn.exec_driver_sql("SELECT DISTINCT project_id FROM observation_events").scalars().all()
+        return self._configured_projects().union(observed)
+
     def mcp_access(self, login):
+        all_projects = self._mcp_all_projects(login)
         return {
-            "allowed_projects": sorted(self.viewer_projects(login)),
+            "allowed_projects": sorted(self._configured_projects() if all_projects else self.viewer_projects(login)),
+            **({"all_projects": True} if all_projects else {}),
             "reporting_sources": [
                 {"source_id": source_id, "projects": sorted(grant.projects),
-                 "entity_types": sorted(grant.entity_types), "authorities": sorted(grant.authorities)}
+                 "entity_types": sorted(grant.entity_types), "authorities": sorted(grant.authorities),
+                 **({"all_projects": True} if grant.all_projects else {})}
                 for source_id, grant in sorted(self.policy.sources.items())
                 if self._matches_mcp_login(grant, login)
             ],

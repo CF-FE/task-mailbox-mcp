@@ -8,6 +8,23 @@ HAS_PLATFORM = all(importlib.util.find_spec(name) for name in ("fastapi", "sqlal
 
 @unittest.skipUnless(HAS_PLATFORM, "install requirements-platform.txt for platform tests")
 class ContractTest(unittest.TestCase):
+    def test_all_projects_requires_mcp_only_self_report(self):
+        from pydantic import ValidationError
+        from platform_service.access import SourceGrant
+
+        source = {"projects": ["pilot"], "entity_types": ["task"], "all_projects": True}
+        grant = SourceGrant.model_validate({**source, "mcp_login": "operator"})
+        self.assertTrue(grant.permits_project("new-project"))
+        for overrides in (
+            {},
+            {"mcp_login": "operator", "token_sha256": "a" * 64},
+            {"mcp_login": "operator", "authorities": ["owner_decision"]},
+            {"mcp_login": "operator", "execution": {"project_id": "pilot", "task_id": "task",
+                                                   "run_id": "run", "execution_id": "execution"}},
+        ):
+            with self.subTest(overrides=overrides), self.assertRaises(ValidationError):
+                SourceGrant.model_validate({**source, **overrides})
+
     def test_openapi_references_resolve(self):
         from platform_service.http import backend_contract
 

@@ -74,7 +74,7 @@ class Observations:
         if batch.source_id != source.id:
             raise APIError(403, "SOURCE_FORBIDDEN", "Source does not match its authenticated grant")
         allowed = source.grant
-        if any(event.project_id not in allowed.projects or event.entity_type not in allowed.entity_types
+        if any(not allowed.permits_project(event.project_id) or event.entity_type not in allowed.entity_types
                for event in batch.events):
             raise APIError(403, "SOURCE_FORBIDDEN", "Event outside source project or entity grant")
         if any(event.entity_type == "project" and event.entity_id != event.project_id
@@ -243,7 +243,7 @@ class Observations:
                 "SELECT receipt, projects FROM observation_batches WHERE source_id=%s AND batch_id=%s",
                 (source.id, batch_id),
             ).one_or_none()
-        if row is None or not set(row.projects) <= source.grant.projects:
+        if row is None or not all(source.grant.permits_project(project) for project in row.projects):
             raise APIError(404, "NOT_FOUND", "Observation receipt not found")
         return Receipt.model_validate(row.receipt)
 

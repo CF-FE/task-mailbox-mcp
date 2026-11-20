@@ -1,5 +1,7 @@
 # Mac 协调桥（Mac Coordination Bridge）
 
+2026-11-20：本机桥运行组件已拆卸，历史台账已归档。以下安装、启动与回传细节供追溯旧任务和实现使用。新任务由 Multica 协调，切换时盘点见[退役验证](../docs/verification.md#当前状态)。
+
 本目录实现 [事件与钩子方案](../docs/hooks.md) 的本地收件、会话感知和结果补传。VPS 九项工具契约不变；本桥不调用模型、Herdr、任意 shell 或任务携带的回调 URL。
 
 本地组件统一称为 **Mac 协调桥（Mac Coordination Bridge）**，远端信箱及 MCP 插件称为 **Task Mailbox**。运行目录使用 `~/Library/Application Support/MacCoordinationBridge`，launchd 标识为 `io.maccoordinationbridge.coordinator`，钩子标签为 `Mac Coordination Bridge local coordination`。旧 `TaskMailbox` 路径及标识只作为历史迁移记录保留，不作为第二个收件入口。

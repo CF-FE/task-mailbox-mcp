@@ -2,11 +2,48 @@
 
 ## 状态与范围
 
-- 状态：**Accepted**，公子于 2026-11-14 明确采纳并授权并行实施、部署及凡人原任务验证；实施结果另记。
+- 2026-11-14 基线状态：**Accepted**，公子当日明确采纳并授权并行实施、部署及凡人原任务验证。2026-11-20 的局部修订已获采纳，实施证据分别登记。
 - 日期：2026-11-14（Asia/Shanghai）。
 - 维护仓：`CF-FE/task-mailbox-mcp`。
 - 当前代码基线：`496589fa9f6a60a64d9066953f2962e8a997d8e8`。
 - 本文是本次重构唯一架构记录，后续意见直接修订本文。
+
+### 2026-11-20 协调桥退役与 Multica 汇报
+
+**已确认。** 公子确定以后主要在 Multica 组织和运行工作流，Mac 本地工作流可以废弃，信箱 PostgreSQL 18.7 继续部署在 win-work。对新工作流，以下职责分配接替 11 月 14 日方案中依靠 Mac 会话钩子和 collector 收件、采集与回传的部分。Mac 本机只读看板、信箱持久化合同和历史证据仍按原约定维护。
+
+**本轮修订状态为 Accepted。** 公子于 2026-11-20 明确采纳：“采纳这版 ADR，直接拆卸 Mac 协调桥，腾讯云异常补报独立推进。” 桥专属运行组件一次拆除，取消热备，历史台账按原访问权限归档。腾讯云异常补报独立验证，拆桥无需等待其上线。两者之间若有跨端委托，由工作区协调员核读原 job 并关联原 Issue，先在 Multica 原任务记录处理结果。外部回程尚未验证时标明待回传，由协调员跟进。
+
+#### 直接拆卸的范围和交接
+
+| 处置对象 | 拆卸边界及影响 |
+|---|---|
+| 桥端运行组件 | 解除登录启动和已加载的 `io.maccoordinationbridge.coordinator`，移除所属 plist、collector、桥 socket、程序与专用 Python 环境。用标签和命令目标双重匹配移除 Codex 的 7 条桥 hook，保留同一配置中的其他 handler。此后旧会话的自动收件、Stop 入队、本机观测上传及桥提供的审批提示结束。 |
+| Herdr 与其他调用方 | 随桥停用专门连接该 socket 的 `io.projectcoordinator.bridge-pump`。独立的 `io.projectcoordinator.waits`、ProjectCoordinator 台账及其余 Herdr 能力各有自己的生命周期。仍指向旧收件者的 Dot 计划和未结事项逐项交回原发起方，明确后续去向。 |
+| 历史与凭据 | 按原权限保留 SQLite 台账、游标、已发结果版本及摘要、安装回执和未结关联，便于原收件人继续读取。运行副本和私密历史分开处置。仅撤销已确认专属的桥登录、来源凭据和端口授权。共享 OAuth 应用、其他客户端凭据及数据库身份由各自所有者维护。 |
+| 独立服务 | mac-work 的 Multica daemon、运行时、只读看板 `io.taskmailbox.monitor-web` 和数据库转发 `io.taskmailbox.monitor-pg` 继续各自运行。看板使用独立 Python 环境，其中一份数据库连接配置引用旧目录中的共享 CA 证书，拆桥时保留该证书及原路径。跨机收件仍经 Vultr，业务库在 win-work。仓库中的协议、实现和测试保留作历史核验。 |
+
+11 月 20 日只读核对时，桥启动定义仍已加载，collector 上次记录为认证失败。本机游标为 24，24 条收件均已处理、8 份报告均已发送，草稿、观测缓冲和待确认观测批次均为零。认证后的原信箱查询返回游标 24 后无事件。Herdr 关联的 4 份已发结果中，3 份在远端匹配到同一 job、版本及摘要的读确认，余下 1 份交原收件方核读。本机原审批台账为空。这些是盘点时点的证据，已发未读的结果可直接在旧桥卸载后核读。[桥安装与钩子](../../mac/install.py) · [原协调端口调用方](https://github.com/CF-FE/herdr-4-codexcloud/blob/742ab342355b32b70e2bac5ab8cc64290d56e23b/docs/project-coordinator.md#local-bridge-port) · [独立看板](../verification/local-monitor.md)
+
+切换时先把旧入口的新增来件改由明确的收件人跟进，再停 bridge-pump 和本地写者，复核最后游标、远端续页与待发项。若有新件，记录原 ID、原版本和接手人。拆完以新 Codex 会话和登录启动项核对旧 hook、collector、pump 均已退出，并分别抽查 Multica 运行时登记、看板读取和原信箱结果读取。如发现历史缺件，优先从原信箱与私密台账按 ID 恢复关联，避免重派业务。维持旧桥热备会保留第二个收件人、登录和全局钩子，仅在发现必须依赖旧桥的在途件时才有短期保留对应能力的理由。
+
+#### Multica 通知与结果的责任人
+
+| 谁负责 | 交付给谁、交付什么 |
+|---|---|
+| Multica 与工作区协调员 | Multica 保存所属项目的 Issue、Run、状态、评论及交付物。工作区协调员跟进负责人、阶段和复审，按订阅通知公子，在原 Issue 或已接入的原聊天线程汇报。等待特定 Run 时可登记 `--until-run` 唤醒自己，随后核对执行和产物。需要决策时给出问题、选项、下一步和原任务引用。 |
+| 工作区协调员与项目负责人 | 有外部进展约定时，协调员经 MCP `publish_observation_batch` 提交标记为自报的进展或阻塞。有原信箱委托时，由协调员按原 `job_id` 用 `publish_result` 回传经核对的结果或有证据的失败。业务验收归原项目负责人或已指定的验收者。 |
+| Task Mailbox 与 Dot | 信箱持久保存版本、事件、观测与回执。Dot 沿原任务读指定版本与摘要，再按实际读取情况确认。需要即时叫醒 Dot 的任务另验通知通道；运行结束、入库、送达、实际读取和业务验收各自有证据。 |
+
+[Multica 固定版收件箱与订阅](https://github.com/multica-ai/multica/blob/cb190810a659c1a61c4a86d9f6ecfc9df4b086d8/apps/docs/content/docs/inbox.zh.mdx) · [Run 唤醒条件](https://github.com/multica-ai/multica/blob/cb190810a659c1a61c4a86d9f6ecfc9df4b086d8/server/cmd/multica/cmd_chat_wakeup.go#L52-L63) · [信箱结果与读确认](../../server.py)
+
+#### 腾讯云异常补报
+
+在腾讯云 Multica 旁部署独立的补报程序，仅跟进已登记、需要跨端汇报的任务。输入为工作区、项目、Issue、具体 Run UUID、信箱项目和任务引用，有原委托时再关联 `job_id`。事实源是 Multica API。首次用有限范围的定期回查发现失败、取消或终态，Issue 状态事件可在需要时加快回查。查询超时记为来源不可用。Run 已结束但缺相应交付时，协调员或 Dot 核对原件后标为“交付待核”。协调员和 Worker 同时退出时，程序仍能报告已查到的 Run 终态。
+
+程序用只读 Multica 身份取原始状态，以限定项目的 HTTP 来源凭据向 Vultr 的 `POST /mailbox/api/v1/observations/batches` 写 `native_observation`。第一版只报告原生事实与来源引用。程序在腾讯云本机保存待发内容及稳定事件、批次 ID。断线或重启后先查原批次回执，成功后出队，重复提交沿用相同 ID 和内容。冲突交协调员核对。程序的权限和职责限于读取 Multica 与写入观测，结果版本由协调员写，任务派发、重跑和业务验收沿原工作流处理。腾讯云到 Vultr 的 HTTPS 路径需从实际服务身份验证。[来源与幂等回执](../implementation/platform-v1-contract.md#来源接入合同) · [HTTP 接口](../../platform_service/http.py) · [来源权限](../../platform_service/access.py)
+
+采用范围以三条证据判定。正常交付时，原 Dot 能读到与原 Run 及产物对应的信箱版本。Worker 在回报前失败时，独立程序仍送达可回查的失败观测。服务端提交后丢失响应、发送端再重启时，原批次可查，只有一条业务事件，执行次数不增加。补报程序故障时保留其待发记录，协调员可继续通过 Multica 通知并在原信箱核对结果。两条路径都通过后，再按实际延迟决定是否增加即时通知。
 
 ### 2026-11-14 部署与 Web 认证修订
 

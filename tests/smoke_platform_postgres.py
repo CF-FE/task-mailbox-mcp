@@ -171,7 +171,8 @@ def batch(batch_id, *events, source="trusted"):
 
 def test_platform(engine, store):
     policy = Policy.model_validate({
-        "viewers": {"legacy": ["project"], "agent": ["project"], "unrelated": ["other"]},
+        "viewers": {"legacy": ["project"], "agent": ["project"], "unrelated": ["other"],
+                    "operator": ["project"]},
         "sources": {
             "trusted": {"projects": ["project"], "entity_types": KINDS,
                         "authorities": ["native_observation", "owner_decision", "self_report"],
@@ -179,6 +180,8 @@ def test_platform(engine, store):
             "agent": {"projects": ["project"], "entity_types": ["task", "role", "blocker", "workflow", "delegation"],
                       "mcp_login": "agent"},
             "private-other": {"projects": ["other"], "entity_types": ["task"], "mcp_login": "unrelated"},
+            "operator": {"projects": ["project"], "all_projects": True, "entity_types": KINDS,
+                         "mcp_login": "operator"},
             "peer": {"projects": ["project"], "entity_types": ["task", "blocker"],
                      "authorities": ["native_observation"]},
         },
@@ -190,6 +193,7 @@ def test_platform(engine, store):
         "legacy-token": {"client_id": "legacy", "scopes": [], "login": "legacy", "sub": "42"},
         "agent-token": {"client_id": "agent", "scopes": [], "login": "agent", "sub": "43"},
         "other-token": {"client_id": "other", "scopes": [], "login": "unrelated", "sub": "44"},
+        "operator-token": {"client_id": "operator", "scopes": [], "login": "Operator", "sub": "45"},
     })
     server = create_server(store, auth, "legacy", (service, access))
     app = PublicPrefix(PlatformRoutes(
@@ -344,8 +348,34 @@ def test_platform(engine, store):
             assert disputed["title"] is None and disputed["unknown_reasons"]["title"] == "conflicting_source_observations"
             project = (await agent.call_tool("get_project_overview", {"project_id": "project"})).data["data"]
             assert project["blocked_count"] == 0 and project["unresolved_blocker_count"] == 1
+        async with Client(endpoint, auth="operator-token") as operator:
+            identity = (await operator.call_tool("whoami")).data["platform_access"]
+            assert identity["all_projects"] and identity["allowed_projects"] == ["other", "project"]
+            assert identity["reporting_sources"][0]["all_projects"]
+            assert access.viewer_projects("operator") == {"project"}
+            assert (await operator.call_tool("get_project_overview", {"project_id": "other"})).data["data"]["id"] == "other"
+            empty = (await operator.call_tool("get_project_overview", {"project_id": "new-project"})).data["data"]
+            assert empty["id"] == "new-project" and not empty["tasks"]
+            args = {"batch": batch("new-project-batch", observation(
+                "new-project-task", entity_id="new-task", values={"title": "New task"},
+                project="new-project", task_id="new-task", authority="self_report"), source="operator")}
+            receipt = (await operator.call_tool("publish_observation_batch", args)).data
+            assert receipt["accepted_event_ids"] == ["new-project-task"]
+            assert (await operator.call_tool("get_observation_receipt", {
+                "batch_id": "new-project-batch", "source_id": "operator"
+            })).data == receipt
+            trace = (await operator.call_tool("get_task_trace", {"task_id": "new-task"})).data
+            assert trace["data"]["project_id"] == "new-project"
+            forged = {"batch": batch("new-project-forged", observation(
+                "new-project-forged", project="new-project", values={"acceptance_status": "ACCEPTED"},
+                authority="owner_decision"), source="operator")}
+            assert (await operator.call_tool("publish_observation_batch", forged, raise_on_error=False)).is_error
         async with Client(endpoint, auth="other-token") as other:
             assert (await other.call_tool("get_task_trace", {"task_id": "task"}, raise_on_error=False)).is_error
+            assert (await other.call_tool("get_task_trace", {"task_id": "new-task"}, raise_on_error=False)).is_error
+            args = {"batch": batch("other-new-project", observation(
+                "other-new-project", project="new-project", authority="self_report"), source="private-other")}
+            assert (await other.call_tool("publish_observation_batch", args, raise_on_error=False)).is_error
     asyncio.run(run_http(app, check_mcp))
 
 
