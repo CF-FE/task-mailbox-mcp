@@ -2,7 +2,7 @@
 
 公子要求创建连接云端 Dot 与本地客户端的 MCP，部署在现有 VPS，并登记云端供两侧调用；源码、文档与占位配置独立维护。既有 Gitee 服务、网络与 Herdr 控制绑定不迁移。
 
-本项目维护与 Issue 目标固定为 `CF-FE/task-mailbox-mcp`；整合目录、机器或聊天位置不是仓库归属证据。其他项目任务仍绑定各自原仓库与正式 Project，不集中到本服务仓。
+本项目维护与 Issue 目标固定为 `CF-FE/task-mailbox-mcp`；整合目录、机器或聊天位置不是仓库归属证据。项目任务归属和正式状态统一取自 Multica 的工作区、项目及 Issue。相关代码和工程记录沿所属仓库引用。
 
 ## 2026-11-14 已采纳的平台扩展
 
@@ -61,7 +61,9 @@ VPS 临时回环重跑已取得 9 工具、两个模拟客户端收发、账号�
 
 [事件与钩子方案](docs/hooks.md)已有 [Mac 实现](mac/README.md)：单 collector、原子本机收件／游标、项目关联、会话观察、显式 session/turn/job 报告和稳定 ID 补传。公子已授权推进这一范围，感知限定 Herdr 与信箱项目；生命周期钩子仅作适配器，不执行任意任务。VPS 九项工具契约、取消语义和认证边界保持不变，云端 Dot 唤醒、信箱自动消费／无人值守派发仍未实现。独立的[Lead显式Mac执行适配器](https://github.com/CF-FE/herdr-4-codexcloud/blob/main/docs/herdr-executor.md)在Herdr仓完成首版限定工程验收；它不属于本服务／桥的执行能力，不扩大到Win／Cloud、任意任务或生产业务。
 
-## GitHub Projects 关联增量
+## 历史兼容：GitHub Projects 关联增量
+
+现行项目协作使用 Multica 看板。下文记录已退役 Mac 协调桥的旧版 tracking 合同，供核读原任务和结果时追溯。现行信箱委托沿原生 Multica 目标与原 job 引用关联。
 
 ARCHITECTURE TRIAGE
 - Path: BOUNDARY_NOTE
@@ -70,7 +72,7 @@ ARCHITECTURE TRIAGE
 - Preserved: Projects／原任务持正式状态与验收，仓库存项目资产；Mac 只收件和补传，不新增 GitHub 凭据、自动写 API 或 AI。
 - Verification: 引用结构、不可变身份、绑定／暂存／Stop／outbox 连贯性与旧数据路径测试，以及真实条目引用的纯数据收件／回报。
 
-详细字段、Issue／Project draft 两类来源、沿用各项目 Iteration 和派发前核读见[关联契约](docs/projects.md)。引用中的 UNVERIFIED 状态不代替 GitHub 读回；读确认不自动完成或关闭任务。
+详细字段、当时的 Issue／Project draft 来源和 Iteration 规则见[历史关联契约](docs/projects.md#历史-github-projects-关联契约)。
 
 ## Mac 本地 HELD 诊断接口
 

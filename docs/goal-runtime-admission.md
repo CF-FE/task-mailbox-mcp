@@ -1,6 +1,6 @@
 # 单件目标运行准入与撤销
 
-本页是 `DELEGATE_GOAL` 的宿主维护流程，外部请求与结果仍遵循 [SPEC](../SPEC.md#逐件目标交办的数据合同)。Task Mailbox 保存数据，Mac 桥校验原件并持久补传；目标运行入口、负责人联系及组织工具按 Herdr 仓的[目标合同](https://github.com/CF-FE/herdr-4-codexcloud/blob/main/docs/goal-handoff.md)和[运行准入说明](https://github.com/CF-FE/herdr-4-codexcloud/blob/main/docs/goal-runtime.md)独立维护、发布与验收。两仓不共享运行导入或软链接。
+以下是已退役 Mac 协调桥的 `DELEGATE_GOAL` 历史流程。当前项目进度、里程碑和验收沿 [Multica 原任务](projects.md#现行任务入口)核读。旧版请求与结果仍遵循 [SPEC](../SPEC.md#逐件目标交办的数据合同)。Task Mailbox 保存数据，Mac 桥校验原件并持久补传；目标运行入口、负责人联系及组织工具按 Herdr 仓的[目标合同](https://github.com/CF-FE/herdr-4-codexcloud/blob/main/docs/goal-handoff.md)和[运行准入说明](https://github.com/CF-FE/herdr-4-codexcloud/blob/main/docs/goal-runtime.md)独立维护、发布与验收。两仓不共享运行导入或软链接。
 
 本页不授予部署、凭据配置或真实任务派发权。离线实现和合成测试可以完成交付；真实启用另按已经明确批准的单件范围执行。公共交接只写固定版本、脱敏证据引用和结论；真实 job、摘要、主体、端点、私有路径、策略、密钥及原始输出保留在宿主受限记录中。下文项目示例均为 `ExampleOrg/example-project` 占位。
 

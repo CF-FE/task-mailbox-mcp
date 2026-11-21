@@ -1,10 +1,10 @@
 # task-mailbox-mcp
 
-本项目唯一维护仓固定为 **[CF-FE/task-mailbox-mcp](https://github.com/CF-FE/task-mailbox-mcp)**，源码、文档、Skill／插件和配置模板在本仓维护，任务在本仓 Issue 与正式 Projects 关联。个人整合仓只保留历史部署副本；后续更新从本仓固定版本交付。
+本项目唯一维护仓固定为 **[CF-FE/task-mailbox-mcp](https://github.com/CF-FE/task-mailbox-mcp)**，源码、文档、Skill／插件和配置模板在本仓维护。工程 Issue 与 PR 可作为证据链接附在对应 Multica 任务。个人整合仓保留历史部署副本，后续更新从本仓固定版本交付。
 
 持久任务信箱与协作监控服务。MCP 和观测上报部署在 VPS，监控 Web 独立部署在 Mac 本机。任务、结果版本与观测统一存入 Win PostgreSQL。旧 Mac 协调桥的 SQLite 台账已归档。请求超时后按原 `job_id` 查询，重复传输沿稳定 ID 去重。
 
-本机看板入口为 **http://127.0.0.1:8767/mailbox/ui/**，无需 GitHub 登录，只读访问配置中的项目。Web 经独立的 Mac→Win 局域网连接读取同一数据库。VPS 的页面、Web 登录、查询和 SSE 已关闭，原 MCP 与带来源认证的观测上报继续保留。[本机部署与验证](docs/verification/local-monitor.md)
+本机协作观测入口为 **http://127.0.0.1:8767/mailbox/ui/**，无需 GitHub 登录，只读访问配置中的项目。Web 经独立的 Mac→Win 局域网连接读取同一数据库。VPS 的页面、Web 登录、查询和 SSE 已关闭，原 MCP 与带来源认证的观测上报继续保留。[本机部署与验证](docs/verification/local-monitor.md)
 
 ```text
 执行与协调  Multica 工作区 → Mike（OMP）
@@ -14,7 +14,7 @@
 
 VPS 服务负责持久收发。2026-11-20 已从 Mac 卸载旧协调桥的运行组件，保留历史实现与原任务证据。此前由桥承担的会话观察、收件和结果补传可在[原桥说明](mac/README.md)及[Herdr 显式执行适配器](https://github.com/CF-FE/herdr-4-codexcloud/blob/main/docs/herdr-executor.md)中追溯。新流程的接入、读回、收件人确认和业务验收分别见[验证记录](docs/verification.md)。
 
-后续项目协作的统一查看、派发前核读、原仓库资产归属、Iteration 和结果关联，见[Projects 关联契约](docs/projects.md)。正式状态沿原 Projects／任务正文维护；信箱保留固定引用。
+2026-11-21 起以 **Multica 看板**为统一任务入口。项目状态、负责人、排期、里程碑和验收沿原 Multica Issue 核对。信箱保留原委派、回执和关联引用。[项目协作与历史关联](docs/projects.md)
 
 重构方案见 [ADR-001：协作监控与数据共享平台](docs/decisions/001-task-collaboration-platform.md)（Accepted，2026-11-14）：统一业务数据库部署到 Win，新增 Web、角色／任务／工作流观测及配套 Skill；人工解阻接口后续启用。本轮不安排数据库备份，实际安装和部署以验证记录为准。
 

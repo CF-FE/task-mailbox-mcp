@@ -136,7 +136,7 @@ launchctl print "gui/$(id -u)/io.maccoordinationbridge.coordinator"
 
 ## 绑定与报告
 
-新项目任务先按[Projects 关联契约](../docs/projects.md)核读原正式条目、任务正文和已有 Iteration，再将固定 `tracking` 随 payload 提交。正常项目 `bind`／`stage-report` 必须有该关联，结果自动保留为 `task_tracking`；本机结构验证不代表 GitHub 已实际核读。旧数据任务仍可收件查看及直接数据回报。
+旧桥按[历史关联契约](../docs/projects.md#历史-github-projects-关联契约)将核读过的任务引用冻结到原 payload 的 `tracking`。旧版 `bind`／`stage-report` 校验该结构，历史结果自动保留 `task_tracking`。核对历史时以真实读取证据确认项目、条目和排期。现行项目任务沿 Multica 原卡办理。
 
 只有已经校验并缓存摘要的 job 可以绑定；cwd 须在配置的项目范围内：
 
