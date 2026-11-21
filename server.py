@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
+from fastmcp.server.auth import MultiAuth
 from fastmcp.server.auth.providers.github import GitHubProvider
 from fastmcp.server.dependencies import get_access_token
 from fastmcp.server.middleware import Middleware
@@ -20,6 +21,7 @@ from fastmcp.server.middleware import Middleware
 from mailbox_store import Store
 from oauth_storage import build_oauth_storage
 from platform_service import APP_VERSION
+from service_reader import MailboxReaderToken, TOOLS as READER_TOOLS, configured_reader
 
 
 PLATFORM_TOOLS = {
@@ -37,10 +39,20 @@ class AccountGuard(Middleware):
         self.allowed_login = allowed_login.casefold()
         self.access = access
 
+    async def on_list_tools(self, context, call_next):
+        tools = await call_next(context)
+        if isinstance(get_access_token(), MailboxReaderToken):
+            return [tool for tool in tools if tool.name in READER_TOOLS]
+        return tools
+
     async def on_call_tool(self, context, call_next):
         token = get_access_token()
-        login = (token.claims or {}).get("login") if token else None
         name = context.message.name
+        if isinstance(token, MailboxReaderToken):
+            if name not in READER_TOOLS:
+                raise ToolError("AUTHORIZATION_DENIED: the service reader is limited to whoami and get_job")
+            return await call_next(context)
+        login = (token.claims or {}).get("login") if token else None
         if self.access is not None:
             if name in PLATFORM_TOOLS:
                 return await call_next(context)
@@ -51,7 +63,7 @@ class AccountGuard(Middleware):
         return await call_next(context)
 
 
-def create_server(store, auth, allowed_login, platform=None):
+def create_server(store, auth, allowed_login, platform=None, *, reader_scope=None):
     """Auth is explicit; production configuration never permits auth=None."""
     if auth is None or not isinstance(allowed_login, str) or not allowed_login.strip():
         raise ValueError("authentication and an allowed GitHub account are required")
@@ -105,6 +117,8 @@ def create_server(store, auth, allowed_login, platform=None):
     def whoami() -> dict:
         """Return the authenticated account, not a caller-supplied sender alias."""
         token = get_access_token()
+        if isinstance(token, MailboxReaderToken):
+            return {"subject": token.subject, "service": "task-mailbox", "execution_enabled": False}
         login = token.claims["login"]
         identity = {"github_login": login, "subject": token.subject,
                     "service": "task-mailbox", "execution_enabled": False}
@@ -130,7 +144,11 @@ def create_server(store, auth, allowed_login, platform=None):
     @server.tool(annotations=read)
     def get_job(job_id: str) -> dict:
         """Read the original job and reported state after a submit timeout."""
-        return invoke("get_job", store.get_job, job_id)
+        job = invoke("get_job", store.get_job, job_id)
+        if isinstance(get_access_token(), MailboxReaderToken):
+            if reader_scope is None or not reader_scope.permits(job):
+                raise ToolError("NOT_FOUND: the requested record does not exist")
+        return job
 
     @server.tool(annotations=read)
     def list_events(cursor: int = 0, limit: int = 50,
@@ -308,7 +326,11 @@ def configured_app():
         store = PostgresStore(engine, max_payload_bytes=max_payload, max_jobs=max_jobs,
                               capacity_warning_bytes=int(os.environ.get(
                                   "TASK_PLATFORM_DATABASE_WARNING_BYTES", "268435456")))
-    server = create_server(store, auth, values["TASK_MAILBOX_ALLOWED_GITHUB_USER"], platform)
+    reader, reader_scope = configured_reader(public, auth.required_scopes)
+    if reader is not None:
+        auth = MultiAuth(server=auth, verifiers=reader)
+    server = create_server(store, auth, values["TASK_MAILBOX_ALLOWED_GITHUB_USER"], platform,
+                           reader_scope=reader_scope)
     app = server.http_app(path="/mcp", stateless_http=True, json_response=True)
     if platform is not None:
         from platform_service.access import PlatformRoutes
