@@ -97,3 +97,51 @@ class RoutingTest(unittest.TestCase):
             dest.symlink_to(lock)
             with self.assertRaises(RoutingUnavailable), hold_binding(path, binding["job_id"]):
                 self.fail("symlink bypass")
+
+
+class ReportAuthorityTest(unittest.TestCase):
+    def test_report_revoked_after_delivery(self):
+        from t5_routing import check_report_grant
+        import time
+        binding, _, _ = fixture()
+        binding.update(action="business.approval-relay", endpoint="accepted", mode="managed")
+        grant = {k:binding[k] for k in ("instance_id","workspace_id","project_id")}
+        grant.update(source="explicit", recipient="cloud-dot", actions={binding["action"]:{"endpoint":"accepted"}})
+        authority = dict(schema_version=1, expires_at=int(time.time())+300, projects={binding["project_id"]:grant})
+        check_report_grant(authority, binding)
+        for bad in (dict(authority,projects={}),dict(authority,expires_at=0),{},
+                    dict(authority,projects={binding["project_id"]:dict(grant,workspace_id="other")})):
+            with self.assertRaises(RoutingUnavailable):
+                check_report_grant(bad,binding)
+
+    @unittest.skipUnless(os.getuid()==0 and os.getgid()==0, "requires root-owned deployed fixtures")
+    def test_original_read_survives_loss_of_report_right(self):
+        binding, _, _ = fixture()
+        binding.update(action="business.approval-relay",endpoint="accepted",mode="drain")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)/"registry"
+            create_root(root)
+            save_binding(root,binding)
+            with hold_binding(root,binding["job_id"]) as saved:
+                self.assertEqual(saved,binding)
+            with self.assertRaises(RoutingUnavailable):
+                with hold_binding(root,binding["job_id"],publishing=True):
+                    self.fail("no live grant")
+
+    def test_workspace_report_requires_live_job_and_separate_report_right(self):
+        from t5_routing import check_report_grant
+        import time
+        binding, _, _ = fixture()
+        binding.update(action="business.approval-relay", endpoint="accepted", mode="drain")
+        grant = {k: binding[k] for k in ("instance_id","workspace_id","project_id")}
+        grant.update(source="workspace", recipient="cloud-dot", actions={binding["action"]:{"endpoint":"accepted"}},
+                     eligible_after="2026-01-01T00:00:00Z", delegation_id="test", relay_enabled=False,
+                     report_enabled=True, active_jobs=[binding["job_id"]])
+        def check(item):
+            check_report_grant(dict(schema_version=1, expires_at=int(time.time())+300,
+                                    projects={binding["project_id"]:item}),binding)
+        check(grant)
+        for bad in (dict(report_enabled=False),dict(active_jobs=["foreign"]),dict(delegation_id=""),
+                    dict(eligible_after="invalid"),dict(eligible_after="2099-01-01T00:00:00Z")):
+            with self.assertRaises(RoutingUnavailable):
+                check({**grant,**bad})

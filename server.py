@@ -247,7 +247,7 @@ def create_server(store, auth, allowed_login, platform=None, *, reader_scope=Non
                 raise ToolError(denied)
             return invoke("publish_result", store.publish_result, job_id, event_id, status, result)
         try:
-            with hold_binding(t5_routing_dir, job_id) as binding:
+            with hold_binding(t5_routing_dir, job_id, publishing=True) as binding:
                 if binding is None:
                     if worker:
                         raise ToolError(denied)

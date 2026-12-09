@@ -1,10 +1,12 @@
 """Read per-job routing with the same lock the routing operator holds to cut over."""
 
 from contextlib import contextmanager, ExitStack
+from datetime import datetime, timezone
 import fcntl
 import json
 import os
 import stat
+import time
 from uuid import UUID
 
 from mailbox_store import IDENTIFIER, MAX_SQLITE_INTEGER, SHA256, _client_event_id, _hash, _json
@@ -77,7 +79,7 @@ def _open_root_owned(stack, path, *, directory=False, dir_fd=None):
 
 
 @contextmanager
-def hold_binding(root, job_id=None):
+def hold_binding(root, job_id=None, *, publishing=False):
     """Hold LOCK_SH from binding lookup to the end of the protected operation."""
     with ExitStack() as stack:
         try:
@@ -97,9 +99,37 @@ def hold_binding(root, job_id=None):
                     if len(raw) > MAX_BYTES:
                         raise ValueError("job binding exceeds size limit")
                     binding = parse_binding(raw, job_id)
+                    if (publishing and binding["mode"] in ("managed", "drain")
+                            and binding["action"] == "business.approval-relay"):
+                        fd = _open_root_owned(stack, "authority.json", dir_fd=root_fd)
+                        with os.fdopen(os.dup(fd), "rb") as stream:
+                            check_report_grant(json.loads(stream.read(1048577)), binding)
         except (OSError, ValueError, RecursionError):
             raise RoutingUnavailable("unable to verify the job routing") from None
         yield binding
+
+
+def check_report_grant(authority, binding):
+    """Recheck the report right under the routing lock through SQLite commit."""
+    try:
+        item = authority["projects"][binding["project_id"]]
+        workspace_fields = {"delegation_id", "eligible_after", "active_jobs", "report_enabled", "relay_enabled"}
+        if workspace_fields.intersection(item):
+            if not (item["source"] == "workspace" and isinstance(item["delegation_id"], str)
+                    and item["delegation_id"].strip() and type(item["relay_enabled"]) is bool
+                    and item["report_enabled"] is True and isinstance(item["active_jobs"], list)
+                    and binding["job_id"] in item["active_jobs"]
+                    and datetime.fromisoformat(item["eligible_after"]) < datetime.now(timezone.utc)):
+                raise RoutingUnavailable("workspace report unavailable")
+        if (authority["schema_version"] == 1 and type(authority["expires_at"]) is int
+                and authority["expires_at"] > time.time() and item["recipient"] == "cloud-dot"
+                and item["source"] in ("workspace", "explicit")
+                and all(item[k] == binding[k] for k in ("instance_id", "workspace_id", "project_id"))
+                and item["actions"][binding["action"]]["endpoint"] == binding["endpoint"] == "accepted"):
+            return
+    except (KeyError, TypeError, ValueError):
+        pass
+    raise RoutingUnavailable("report grant unavailable")
 
 
 def matches_job(binding, job):

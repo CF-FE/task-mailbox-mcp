@@ -168,3 +168,11 @@ systemd 的进程重启只恢复信箱服务，不触发任务执行，也不拉
 新路由或服务失败时，保全 SQLite、OAuth 状态和脱敏证据，停止受影响的新配置步骤。仅撤回本次新增的服务／路由，不删除既有 Gitee 或业务资源，不迁移 UNKNOWN 任务或更换执行入口。认证明确失败时保留原因，由原身份配置负责人处理。
 
 信箱切到 PostgreSQL 后，只有确认 PostgreSQL 没有新增信箱提交时才可直接恢复原 SQLite 信箱。已有新增信箱提交时，以 PostgreSQL 为权威。需要切回时按 [ADR-001](decisions/001-task-collaboration-platform.md#切换过程)先停写，完成回迁、摘要和游标核对，并验证原 SQLite 页预算。平台观测数据保留在 PostgreSQL。
+
+### 标准请示回报
+
+启用受管标准件前由现有 Worker 按 Decision Service 有效登记在同一 routing.lock 下生成 authority.json，root:root 0644。标准回报在原写事务共享锁中复核有效期和作用域，投影缺失或已撤权拒写。切换时保留原绑定和事件，先验证投影、原结果及两端一致。回退须保留撤权检查，禁止仅换回忽略撤权的旧处理器。
+
+### T5.6 工作区委托
+
+若标准件投影包含新委托字段，publish_result 还要求相同项目的 active_jobs 包含当前 job、report_enabled 为真且 eligible_after 已生效。relay_enabled 可单独关闭。投影只供当前受管身份在原路由锁内核权，不能用于其他任务或签发核证。撤权先使原投影失效，已落库结果仍按原事件读回。兼容版本不能退到只校验项目且忽略工作区 job 约束的版本。
