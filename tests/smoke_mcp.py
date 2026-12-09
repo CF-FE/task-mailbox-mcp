@@ -9,8 +9,10 @@ import socket
 import resource
 import sys
 import tempfile
+from time import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -22,6 +24,7 @@ import uvicorn
 
 from mailbox_store import Store
 from server import PublicPrefix, create_server
+from test_t5_reconciliation import fixture
 
 
 def read_http(url, mcp_request=False):
@@ -70,7 +73,8 @@ async def check_transport(directory):
                 "sub": "test-subject"},
         "wrong-account": {"client_id": "other", "scopes": [], "login": "other"},
     })
-    mcp = create_server(Store(directory / "transport.sqlite3"), auth, "test-owner")
+    mcp = create_server(Store(directory / "transport.sqlite3"), auth, "test-owner",
+                        t5_summary_path=directory / "worker-summary.json")
     app = PublicPrefix(mcp.http_app(path="/mcp", stateless_http=True,
                                     json_response=True), "/mailbox")
 
@@ -122,8 +126,22 @@ async def check_transport(directory):
             assert ack["event_type"] == "RESULT_READ_ACKNOWLEDGED"
             events = (await client_a.call_tool("list_events", {"cursor": 0})).data
             assert len(events["events"]) == 3
+            assert "t5_reconciliation" not in events
+            args = {"cursor": 109, "recipient": "cloud-dot"}
+            cloud_events = (await client_a.call_tool("list_events", args)).data
+            assert cloud_events == {"events": [], "next_cursor": 109, "has_more": False,
+                                    "t5_reconciliation": {"status": "unknown", "reason": "unavailable"}}
+            summary = {**fixture(), "generated_at": int(time())}
+            with patch("t5_reconciliation._read", return_value=summary):
+                cloud_events = (await client_a.call_tool("list_events", args)).data
+            assert cloud_events["t5_reconciliation"] == {"status": "current", **summary}
+            assert {key: cloud_events[key] for key in ("events", "next_cursor", "has_more")} == {
+                "events": [], "next_cursor": 109, "has_more": False}
         async with Client(url, auth="wrong-account") as unauthorized:
             response = await unauthorized.call_tool("get_job", {"job_id": "transport-test"},
+                                                    raise_on_error=False)
+            assert response.is_error
+            response = await unauthorized.call_tool("list_events", {"recipient": "cloud-dot"},
                                                     raise_on_error=False)
             assert response.is_error
     await run_http(app, check)

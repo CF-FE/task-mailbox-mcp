@@ -20,6 +20,7 @@ install -d -m 0755 /opt/task-mailbox
 install -d -m 0700 /etc/task-mailbox
 install -d -m 0700 -o task-mailbox -g task-mailbox /var/lib/task-mailbox
 install -m 0644 "$source_dir/server.py" "$source_dir/mailbox_store.py" "$source_dir/oauth_storage.py" \
+    "$source_dir/t5_reconciliation.py" "$source_dir/t5_writer_policy.py" "$source_dir/t5_routing.py" \
     "$source_dir/requirements.txt" "$source_dir/requirements.lock.txt" /opt/task-mailbox/
 install -m 0644 "$source_dir/deployment/configure-private.py" /opt/task-mailbox/configure-private.py
 if [[ ! -x /opt/task-mailbox/.venv/bin/python ]]; then

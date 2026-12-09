@@ -2,14 +2,15 @@
 
 本项目唯一维护仓固定为 **[CF-FE/task-mailbox-mcp](https://github.com/CF-FE/task-mailbox-mcp)**，源码、文档、Skill／插件和配置模板在本仓维护。工程 Issue 与 PR 可作为证据链接附在对应 Multica 任务。个人整合仓保留历史部署副本，后续更新从本仓固定版本交付。
 
-持久任务信箱与协作监控服务。MCP 和观测上报部署在 VPS，监控 Web 独立部署在 Mac 本机。任务、结果版本与观测统一存入 Win PostgreSQL。旧 Mac 协调桥的 SQLite 台账已归档。请求超时后按原 `job_id` 查询，重复传输沿稳定 ID 去重。
+持久任务信箱与协作监控服务。MCP 和观测上报部署在 VPS，监控 Web 独立部署在 Mac 本机。任务、事件与结果版本由 VPS 本机 SQLite 持久化，观测数据保留在 Win PostgreSQL。旧 Mac 协调桥的 SQLite 台账已归档。请求超时后按原 `job_id` 查询，重复传输沿稳定 ID 去重。
 
 本机协作观测入口为 **http://127.0.0.1:8767/mailbox/ui/**，无需 GitHub 登录，只读访问配置中的项目。Web 经独立的 Mac→Win 局域网连接读取同一数据库。VPS 的页面、Web 登录、查询和 SSE 已关闭，原 MCP 与带来源认证的观测上报继续保留。[本机部署与验证](docs/verification/local-monitor.md)
 
 ```text
 执行与协调  Multica 工作区 → Mike（OMP）
 持久回执    Mike → Task Mailbox MCP → 原云端 Dot 读取并确认（实单验收见验证记录）
-数据存储    Vultr 信箱服务 → win-work PostgreSQL 18.7
+核心收发    Vultr 信箱服务 → 本机 SQLite
+平台观测    来源上报 → win-work PostgreSQL 18.7
 ```
 
 VPS 服务负责持久收发。2026-11-20 已从 Mac 卸载旧协调桥的运行组件，保留历史实现与原任务证据。此前由桥承担的会话观察、收件和结果补传可在[原桥说明](mac/README.md)及[Herdr 显式执行适配器](https://github.com/CF-FE/herdr-4-codexcloud/blob/main/docs/herdr-executor.md)中追溯。新流程的接入、读回、收件人确认和业务验收分别见[验证记录](docs/verification.md)。
@@ -78,7 +79,7 @@ systemd 模板设置 `MemoryHigh=192M`、`MemoryMax=256M`、`CPUQuota=50%`、`Ta
 
 ## 当前验证
 
-VPS 提供 OAuth MCP 和来源上报，公网 Web 路由关闭。Mac 本机看板免登录，只读访问配置项目。两端使用同一 Win PostgreSQL。
+VPS 提供 OAuth MCP 和来源上报，公网 Web 路由关闭。Mac 本机看板免登录，只读访问配置项目。观测上报和看板使用同一 Win PostgreSQL。核心收发独立运行，见[切换与回退](docs/deployment.md#核心信箱切换)。
 
 实际运行版本、原信箱和平台观测的验证结果见[验证总览](docs/verification.md)，旧登录回执与早期 SQLite 验证保留在对应的历史章节。
 

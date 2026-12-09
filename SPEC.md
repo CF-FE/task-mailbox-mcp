@@ -1,5 +1,11 @@
 # VPS task-mailbox MCP：最小实现范围
 
+## 2026-12-09 核心信箱存储变更
+
+本次授权调整 ADR-001 的统一库约定。唯一服务进程通过本机 SQLite 持久化 jobs、events、results，包括取消、已读、版本、原幂等键和游标。原 PostgreSQL 的信箱表在切换后冻结，观测、平台会话及原访问控制保留。下文关于统一库及 PostgreSQL 用量 v2 的说明限于原部署。
+
+SQLite 的 mailbox_usage 返回 storage_engine=sqlite 及原页数、页大小、硬配额字段。主库默认上限 256 MiB，不含日志、OAuth 和临时文件。平台连接按需校验版本。平台不可用时平台工具报 STORAGE_UNAVAILABLE，观测上报失败须按原号核查，禁止伪造成功或转存信箱。OAuth、受限读取、原九工具、T5 写入归属与对账摘要沿用原契约。
+
 公子要求创建连接云端 Dot 与本地客户端的 MCP，部署在现有 VPS，并登记云端供两侧调用；源码、文档与占位配置独立维护。既有 Gitee 服务、网络与 Herdr 控制绑定不迁移。
 
 本项目维护与 Issue 目标固定为 `CF-FE/task-mailbox-mcp`；整合目录、机器或聊天位置不是仓库归属证据。项目任务归属和正式状态统一取自 Multica 的工作区、项目及 Issue。相关代码和工程记录沿所属仓库引用。
@@ -22,6 +28,11 @@
 - payload 必含 `schema_version=1`、`origin_task_id`、`sender`、`recipient`、`report_route`、非空 `target` 对象及 `content` 文本。目标、身份别名和授权描述都是调用方提供的数据，不能冒充原生执行／认证证据。
 - `submit_job`：同 ID 同内容返回原记录；冲突拒绝，不覆盖。
 - `get_job`、`list_events(cursor, limit, recipient)`：持久查询与有界增量读取。
+  配置 Worker 对账摘要后，原 OAuth 账户以 `recipient=cloud-dot` 调用时会收到额外的 `t5_reconciliation`。调用方继续按 `next_cursor` 和 `has_more` 分页。摘要只有在两边均到末页、Worker 游标覆盖本页、摘要生成时间距查询不超过 12 分钟时标为 `current`。否则返回 `unknown` 和原因。该字段只包含运行标识、游标、模式、有限阶段计数、待核 job ID 和最近一笔原信箱结果的版本及摘要。原事件、结果与授权仍须走各自原入口核证。
+
+配置 T5 受管写入后，`publish_result` 同时核对既有 OAuth 账户、服务验签的下游客户端和所绑定 job。受管客户端仅可用读口和已绑定 job 的 `publish_result`，其他客户端仍按原授权使用其余 job。原 OAuth 账户可用 `whoami.oauth_client_id` 核对当前连接使用的注册客户端。受管客户端的 `whoami.t5_writer_job_id` 表示早期单笔试点绑定。未配置静态试点时该字段为 `null`。
+
+启用逐单接管后，专用客户端用 `whoami.t5_routing` 确认路由目录可读，通过原 `get_job` 的 `t5_binding` 读取单笔代数、状态和绑定摘要。`prepared` 暂停两方回报，`managed` 与 `drain` 允许专用客户端向原 job 回报同一事件，`returned` 恢复原客户端回报。发布时核对原 job 摘要、项目、目标、请示和动作版本，已有不同结果事件时拒绝追加。普通任务继续使用原字段和权限。对账摘要可附项目级例外清单及接管覆盖计数。
 - `publish_result`、`get_result`：稳定事件 ID 去重；不可变结果版本及 SHA-256。
 - `request_cancel`：仅登记取消请求；不宣称 Agent 已停止。
 - `ack_result_read`：精确匹配结果版本与摘要；只是调用方读确认，不是业务验收或写权交还。

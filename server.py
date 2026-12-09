@@ -1,5 +1,6 @@
 """Authenticated MCP transport for durable records; never executes job contents."""
 
+from functools import partial
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -18,10 +19,13 @@ from fastmcp.server.auth.providers.github import GitHubProvider
 from fastmcp.server.dependencies import get_access_token
 from fastmcp.server.middleware import Middleware
 
-from mailbox_store import Store
+from mailbox_store import ResultEventConflict, Store
 from oauth_storage import build_oauth_storage
 from platform_service import APP_VERSION
 from service_reader import MailboxReaderToken, TOOLS as READER_TOOLS, configured_reader
+from t5_reconciliation import read_summary
+from t5_routing import RoutingUnavailable, binding_receipt, hold_binding, matches_job, matches_result
+from t5_writer_policy import JOB_ID as T5_JOB_ID, load_writer_policy
 
 
 PLATFORM_TOOLS = {
@@ -34,15 +38,46 @@ class StorageStartupError(RuntimeError):
     pass
 
 
+OAUTH_CLIENT_CLAIM = "task_mailbox_verified_oauth_client_id"
+MANAGED_CLIENT_TOOLS = {
+    "whoami", "get_job", "get_result", "list_events", "mailbox_usage", "publish_result",
+    "get_project_overview", "list_role_activity", "get_task_trace", "get_workflow_run",
+    "list_blockers", "get_observation_receipt",
+}
+
+
+class MailboxGitHubProvider(GitHubProvider):
+    async def load_access_token(self, token):
+        # FastMCP swaps its access JWT for the upstream GitHub identity, whose
+        # client_id is the GitHub user ID. Preserve the verified downstream ID.
+        validated = await super().load_access_token(token)
+        if validated is None:
+            return None
+        try:
+            claims = self.jwt_issuer.verify_token(token, expected_token_use="access")
+        except Exception:
+            return None
+        client_id = claims.get("client_id")
+        return validated.model_copy(update={"claims": {**(validated.claims or {}), OAUTH_CLIENT_CLAIM: client_id}})
+
+
 class AccountGuard(Middleware):
-    def __init__(self, allowed_login, access=None):
+    def __init__(self, allowed_login, access=None, t5_writer=None):
         self.allowed_login = allowed_login.casefold()
         self.access = access
+        self.t5_writer = t5_writer
+
+    def is_managed_client(self, token):
+        return (self.t5_writer is not None and token is not None and not isinstance(token, MailboxReaderToken)
+                and (token.claims or {}).get(OAUTH_CLIENT_CLAIM) == self.t5_writer.client_id)
 
     async def on_list_tools(self, context, call_next):
         tools = await call_next(context)
-        if isinstance(get_access_token(), MailboxReaderToken):
+        token = get_access_token()
+        if isinstance(token, MailboxReaderToken):
             return [tool for tool in tools if tool.name in READER_TOOLS]
+        if self.is_managed_client(token):
+            return [tool for tool in tools if tool.name in MANAGED_CLIENT_TOOLS]
         return tools
 
     async def on_call_tool(self, context, call_next):
@@ -52,6 +87,8 @@ class AccountGuard(Middleware):
             if name not in READER_TOOLS:
                 raise ToolError("AUTHORIZATION_DENIED: the service reader is limited to whoami and get_job")
             return await call_next(context)
+        if self.is_managed_client(token) and name not in MANAGED_CLIENT_TOOLS:
+            raise ToolError("AUTHORIZATION_DENIED: the managed client can only report its assigned job")
         login = (token.claims or {}).get("login") if token else None
         if self.access is not None:
             if name in PLATFORM_TOOLS:
@@ -63,7 +100,8 @@ class AccountGuard(Middleware):
         return await call_next(context)
 
 
-def create_server(store, auth, allowed_login, platform=None, *, reader_scope=None):
+def create_server(store, auth, allowed_login, platform=None, *, reader_scope=None, t5_summary_path=None,
+                  t5_writer=None, t5_routing_dir=None):
     """Auth is explicit; production configuration never permits auth=None."""
     if auth is None or not isinstance(allowed_login, str) or not allowed_login.strip():
         raise ValueError("authentication and an allowed GitHub account are required")
@@ -79,7 +117,8 @@ def create_server(store, auth, allowed_login, platform=None, *, reader_scope=Non
         mask_error_details=True,
     )
     access = platform[1] if platform is not None else None
-    server.add_middleware(AccountGuard(allowed_login, access))
+    account_guard = AccountGuard(allowed_login, access, t5_writer)
+    server.add_middleware(account_guard)
     storage_errors = (sqlite3.Error,)
     storage_diagnostic = None
     retry_storage = None
@@ -92,10 +131,10 @@ def create_server(store, auth, allowed_login, platform=None, *, reader_scope=Non
         if isinstance(store, PostgresStore):
             retry_storage = retry_storage_operation
 
-    def invoke(tool_name, operation, *args):
+    def invoke(tool_name, operation, *args, readback=None):
         try:
             if retry_storage is not None:
-                return retry_storage(tool_name, operation, *args)
+                return retry_storage(tool_name, operation, *args, readback=readback)
             return operation(*args)
         except KeyError as error:
             raise ToolError("NOT_FOUND: the requested record does not exist") from error
@@ -108,6 +147,12 @@ def create_server(store, auth, allowed_login, platform=None, *, reader_scope=Non
                        getattr(getattr(error, "orig", None), "sqlstate", None) == "53100")
             code = "STORAGE_FULL" if is_full else "STORAGE_UNAVAILABLE"
             raise ToolError(f"{code}: no success acknowledged; query original job/event IDs") from None
+
+    def legacy_job(job_id):
+        return t5_writer is not None and job_id == t5_writer.job_id
+
+    def dynamic_job(job_id):
+        return t5_routing_dir is not None and T5_JOB_ID.fullmatch(job_id) and not legacy_job(job_id)
 
     read = {"readOnlyHint": True, "destructiveHint": False,
             "idempotentHint": True, "openWorldHint": False}
@@ -122,6 +167,17 @@ def create_server(store, auth, allowed_login, platform=None, *, reader_scope=Non
         login = token.claims["login"]
         identity = {"github_login": login, "subject": token.subject,
                     "service": "task-mailbox", "execution_enabled": False}
+        client_id = token.claims.get(OAUTH_CLIENT_CLAIM)
+        if isinstance(client_id, str) and client_id:
+            identity["oauth_client_id"] = client_id
+        if account_guard.is_managed_client(token):
+            identity["t5_writer_job_id"] = t5_writer.job_id
+            if t5_routing_dir is not None:
+                try:
+                    with hold_binding(t5_routing_dir):
+                        identity["t5_routing"] = True
+                except RoutingUnavailable:
+                    identity["t5_routing"] = False
         if access is not None:
             identity["platform_access"] = access.mcp_access(login)
         return identity
@@ -139,22 +195,41 @@ def create_server(store, auth, allowed_login, platform=None, *, reader_scope=Non
     @server.tool(annotations=read)
     def mailbox_usage() -> dict:
         """Read bounded-store usage and limits without exposing task data or paths."""
-        return invoke("mailbox_usage", store.stats)
+        stats = invoke("mailbox_usage", store.stats)
+        if stats.get("page_size") is not None:
+            return {**stats, "storage_engine": "sqlite"}
+        return stats
 
     @server.tool(annotations=read)
     def get_job(job_id: str) -> dict:
-        """Read the original job and reported state after a submit timeout."""
+        """Read the original job and reported state, including any verified T5 binding."""
         job = invoke("get_job", store.get_job, job_id)
         if isinstance(get_access_token(), MailboxReaderToken):
             if reader_scope is None or not reader_scope.permits(job):
                 raise ToolError("NOT_FOUND: the requested record does not exist")
+        elif dynamic_job(job_id):
+            try:
+                with hold_binding(t5_routing_dir, job_id) as binding:
+                    if binding is not None:
+                        if not matches_job(binding, job):
+                            raise RoutingUnavailable("job scope mismatch")
+                        job["t5_binding"] = binding_receipt(binding)
+            except RoutingUnavailable:
+                raise ToolError("ROUTING_UNAVAILABLE: unable to verify the job routing") from None
         return job
 
     @server.tool(annotations=read)
     def list_events(cursor: int = 0, limit: int = 50,
                     recipient: str | None = None) -> dict:
-        """Read events after a persistent cursor. Recipient is a filter, not an ACL."""
-        return invoke("list_events", store.list_events, cursor, limit, recipient)
+        """Read events after a persistent cursor. Recipient is a filter, not an ACL.
+
+        The configured cloud-dot feed may include t5_reconciliation metadata.
+        Use it only when status is current. It is separate from event and job state.
+        """
+        page = invoke("list_events", store.list_events, cursor, limit, recipient)
+        if recipient == "cloud-dot" and t5_summary_path is not None:
+            page["t5_reconciliation"] = read_summary(t5_summary_path, page)
+        return page
 
     @server.tool(annotations=write)
     def publish_result(job_id: str, event_id: str, status: str, result: dict) -> dict:
@@ -164,7 +239,42 @@ def create_server(store, auth, allowed_login, platform=None, *, reader_scope=Non
         caller reports. Never substitute a new event ID merely because an ACK
         was lost. The submitted: event namespace is reserved for the service.
         """
-        return invoke("publish_result", store.publish_result, job_id, event_id, status, result)
+        token = get_access_token()
+        worker = account_guard.is_managed_client(token)
+        denied = "AUTHORIZATION_DENIED: result writer does not match the managed job assignment"
+        if not dynamic_job(job_id):
+            if legacy_job(job_id) != worker:
+                raise ToolError(denied)
+            return invoke("publish_result", store.publish_result, job_id, event_id, status, result)
+        try:
+            with hold_binding(t5_routing_dir, job_id) as binding:
+                if binding is None:
+                    if worker:
+                        raise ToolError(denied)
+                else:
+                    if binding["mode"] == "prepared":
+                        raise ToolError(denied)
+                    is_returned = binding["mode"] == "returned"
+                    client = (token.claims or {}).get(OAUTH_CLIENT_CLAIM) if token else None
+                    if (is_returned and (worker or not isinstance(client, str) or not client)
+                            or not is_returned and not worker):
+                        raise ToolError(denied)
+                    def verify_job(job):
+                        if not matches_job(binding, job):
+                            raise RoutingUnavailable("job scope mismatch")
+                        if not is_returned and not matches_result(binding, event_id, result):
+                            raise ToolError(denied)
+
+                    args = (job_id, event_id, status, result)
+                    publish = partial(store.publish_result, verify_job=verify_job,
+                                      require_latest_event=not is_returned)
+                    readback = partial(store.recover_published_result, *args, verify_job=verify_job)
+                    return invoke("publish_result", publish, *args, readback=readback)
+                return invoke("publish_result", store.publish_result, job_id, event_id, status, result)
+        except RoutingUnavailable:
+            raise ToolError("ROUTING_UNAVAILABLE: unable to verify the job routing") from None
+        except ResultEventConflict:
+            raise ToolError("ROUTING_CONFLICT: the original job already has a different result") from None
 
     @server.tool(annotations=read)
     def get_result(job_id: str, version: int | None = None) -> dict:
@@ -289,7 +399,7 @@ def configured_app():
         home / "bounded-oauth", signing_key,
         max_bytes=int(os.environ.get("TASK_MAILBOX_MAX_OAUTH_BYTES", "8388608")),
         max_files=int(os.environ.get("TASK_MAILBOX_MAX_OAUTH_FILES", "512")))
-    auth = GitHubProvider(
+    auth = MailboxGitHubProvider(
         client_id=values["TASK_MAILBOX_GITHUB_CLIENT_ID"],
         client_secret=values["TASK_MAILBOX_GITHUB_CLIENT_SECRET"],
         base_url=public,
@@ -317,9 +427,11 @@ def configured_app():
         "TASK_PLATFORM_SOURCE_STALE_SECONDS", "TASK_PLATFORM_DATABASE_WARNING_BYTES",
     )
     if backend == "postgresql" or any(key in os.environ for key in platform_settings):
-        engine, platform = configured_platform(public, values, signing_key)
+        engine, platform = configured_platform(public, values, signing_key, lazy=backend == "sqlite")
     if backend == "sqlite":
+        minimum = os.environ.get("TASK_MAILBOX_SQLITE_MIN_CURSOR")
         store = Store(data / "mailbox.sqlite3", max_payload_bytes=max_payload, max_jobs=max_jobs,
+                      minimum_cursor=int(minimum) if minimum is not None else None,
                       max_database_bytes=int(os.environ.get("TASK_MAILBOX_MAX_DATABASE_BYTES", "268435456")))
     else:
         from platform_service.database import PostgresStore
@@ -329,8 +441,17 @@ def configured_app():
     reader, reader_scope = configured_reader(public, auth.required_scopes)
     if reader is not None:
         auth = MultiAuth(server=auth, verifiers=reader)
+    summary_setting = os.environ.get("TASK_MAILBOX_T5_RECONCILIATION_FILE")
+    t5_summary_path = Path(summary_setting) if summary_setting else None
+    if t5_summary_path is not None and not t5_summary_path.is_absolute():
+        raise ValueError("TASK_MAILBOX_T5_RECONCILIATION_FILE must be absolute")
+    routing_setting = os.environ.get("TASK_MAILBOX_T5_ROUTING_DIR")
+    t5_routing_dir = Path(routing_setting) if routing_setting else None
+    if t5_routing_dir is not None and not t5_routing_dir.is_absolute():
+        raise ValueError("TASK_MAILBOX_T5_ROUTING_DIR must be absolute")
     server = create_server(store, auth, values["TASK_MAILBOX_ALLOWED_GITHUB_USER"], platform,
-                           reader_scope=reader_scope)
+                           reader_scope=reader_scope, t5_summary_path=t5_summary_path,
+                           t5_writer=load_writer_policy(), t5_routing_dir=t5_routing_dir)
     app = server.http_app(path="/mcp", stateless_http=True, json_response=True)
     if platform is not None:
         from platform_service.access import PlatformRoutes
@@ -347,7 +468,7 @@ def configured_app():
     return public_app
 
 
-def configured_platform(public, values, signing_key):
+def configured_platform(public, values, signing_key, *, lazy=False):
     if not all(os.environ.get(key, "").strip()
                for key in ("TASK_PLATFORM_DATABASE_URL", "TASK_PLATFORM_ACCESS_FILE")):
         raise ValueError("complete PostgreSQL and access policy configuration")
@@ -366,8 +487,21 @@ def configured_platform(public, values, signing_key):
             with engine.connect() as conn:
                 return conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
 
-        revision = retry_storage_operation("startup", read_revision)
-        if revision != REVISION:
+        if lazy:
+            # Only a platform operation checks out this pool. Validate each
+            # new physical connection before any observation or session SQL.
+            from sqlalchemy import event
+
+            @event.listens_for(engine, "connect")
+            def verify_platform(connection, _record):
+                try:
+                    with connection.cursor() as cursor:
+                        cursor.execute("SELECT version_num FROM alembic_version")
+                        if cursor.fetchall() != [(REVISION,)]:
+                            raise SQLAlchemyError("unexpected observation schema revision")
+                finally:
+                    connection.rollback()
+        elif retry_storage_operation("startup", read_revision) != REVISION:
             raise ValueError("PostgreSQL platform schema revision does not match the application")
         stale_seconds = int(os.environ.get("TASK_PLATFORM_SOURCE_STALE_SECONDS", "120"))
         if stale_seconds < 1:

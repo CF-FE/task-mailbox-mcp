@@ -1,8 +1,7 @@
-"""Apply the schema and transfer a frozen SQLite mailbox directly to PostgreSQL."""
+"""Apply or verify a core-mailbox migration between SQLite and PostgreSQL."""
 
 import argparse
 from contextlib import closing
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,16 +12,10 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy.exc import SQLAlchemyError
 
-from mailbox_store import Store, _hash, _json
+from mailbox_store import Store, _hash
 from .database import configured_engine
-
-TABLES = {
-    "jobs": ("job_id", "payload_hash", "payload_json", "recipient", "created_at",
-             "status", "cancel_requested", "latest_result_version"),
-    "events": ("cursor", "event_id", "job_id", "event_type", "request_hash", "data_json", "created_at"),
-    "results": ("job_id", "version", "status", "result_json", "result_hash", "event_id", "created_at"),
-}
-ORDER = {"jobs": "job_id", "events": "cursor", "results": "job_id, version"}
+from .mailbox_cutover import (ORDER, TABLES, fingerprint, import_new_sqlite, postgres_fingerprint,
+                             sqlite_fingerprint, verify_to_sqlite)
 
 
 def upgrade(engine):
@@ -30,15 +23,6 @@ def upgrade(engine):
     config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "migrations"))
     config.attributes["engine"] = engine
     command.upgrade(config, "head")
-
-
-def fingerprint(rows):
-    digest = hashlib.sha256()
-    count = 0
-    for row in rows:
-        digest.update(_json(tuple(row)).encode("utf-8") + b"\n")
-        count += 1
-    return {"count": count, "sha256": digest.hexdigest()}
 
 
 def copy_mailbox(engine, source):
@@ -150,25 +134,45 @@ def reconcile_to_sqlite(engine, target, max_database_bytes=268435456):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("upgrade", "import-mailbox", "reconcile-to-sqlite"))
+    parser.add_argument("operation", choices=("upgrade", "import-mailbox", "reconcile-to-sqlite",
+                                               "postgres-fingerprint", "sqlite-fingerprint", "verify-to-sqlite"))
     parser.add_argument("--source", type=Path)
     parser.add_argument("--target", type=Path)
+    parser.add_argument("--new", action="store_true", help="create a verified fresh SQLite target without overwriting")
     args = parser.parse_args()
     if args.operation == "import-mailbox" and args.source is None:
         parser.error("--source is required for import-mailbox")
-    if args.operation == "reconcile-to-sqlite" and args.target is None:
-        parser.error("--target is required for reconcile-to-sqlite")
+    if args.operation in {"reconcile-to-sqlite", "sqlite-fingerprint", "verify-to-sqlite"} and args.target is None:
+        parser.error(f"--target is required for {args.operation}")
+    if args.new and args.operation != "reconcile-to-sqlite":
+        parser.error("--new is only allowed with reconcile-to-sqlite")
     engine = None
     try:
+        if args.operation == "sqlite-fingerprint":
+            print(json.dumps(sqlite_fingerprint(args.target), sort_keys=True))
+            return 0
         engine = configured_engine()
         if args.operation == "upgrade":
             upgrade(engine)
         elif args.operation == "import-mailbox":
             print(json.dumps(copy_mailbox(engine, args.source)))
+        elif args.operation == "postgres-fingerprint":
+            print(json.dumps(postgres_fingerprint(engine), sort_keys=True))
+        elif args.operation == "verify-to-sqlite":
+            print(json.dumps(verify_to_sqlite(engine, args.target), sort_keys=True))
+        elif args.new:
+            report = import_new_sqlite(
+                engine, args.target,
+                max_database_bytes=int(os.environ.get("TASK_MAILBOX_MAX_DATABASE_BYTES", "268435456")),
+                max_payload_bytes=int(os.environ.get("TASK_MAILBOX_MAX_PAYLOAD_BYTES", "1048576")),
+                max_jobs=int(os.environ.get("TASK_MAILBOX_MAX_JOBS", "10000")),
+            )
+            print(json.dumps(report, sort_keys=True))
         else:
             print(json.dumps(reconcile_to_sqlite(
                 engine, args.target, int(os.environ.get("TASK_MAILBOX_MAX_DATABASE_BYTES", "268435456")))))
-    except (SQLAlchemyError, sqlite3.Error, OSError, ValueError, KeyError) as error:
+    except (SQLAlchemyError, sqlite3.Error, OSError, ValueError, TypeError, KeyError,
+            OverflowError, RecursionError) as error:
         print(f"Migration failed ({type(error).__name__}). Inspect the configured source and target.",
               file=sys.stderr)
         return 1

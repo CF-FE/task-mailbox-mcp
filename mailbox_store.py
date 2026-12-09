@@ -16,6 +16,10 @@ MAX_SQLITE_INTEGER = 2**63 - 1
 SYSTEM_EVENT_PREFIX = "submitted:"
 
 
+class ResultEventConflict(Exception):
+    """A bound job already has a different result event."""
+
+
 def _identifier(value, label):
     if not isinstance(value, str) or IDENTIFIER.fullmatch(value) is None:
         raise ValueError(f"{label} must contain 1..128 ASCII letters, digits, or ._:-")
@@ -48,7 +52,7 @@ class Store:
     """One local SQLite file; each operation owns a separate connection."""
 
     def __init__(self, db_path, max_payload_bytes=1048576,
-                 max_database_bytes=256 * 1024 * 1024, max_jobs=10000):
+                 max_database_bytes=256 * 1024 * 1024, max_jobs=10000, *, minimum_cursor=None):
         if type(max_payload_bytes) is not int or max_payload_bytes < 1:
             raise ValueError("max_payload_bytes must be a positive integer")
         if (type(max_database_bytes) is not int
@@ -58,6 +62,9 @@ class Store:
             raise ValueError("max_jobs must be a positive SQLite integer")
         if str(db_path) == ":memory:":
             raise ValueError("a persistent local database path is required")
+        if minimum_cursor is not None and (type(minimum_cursor) is not int or not 0 <= minimum_cursor <= MAX_SQLITE_INTEGER):
+            raise ValueError("invalid migrated mailbox cursor")
+        self.minimum_cursor = minimum_cursor
         self.db_path = Path(db_path).expanduser()
         self.max_payload_bytes = max_payload_bytes
         self.max_database_bytes = max_database_bytes
@@ -65,6 +72,18 @@ class Store:
         self.db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         connection = self._connect()
         try:
+            if minimum_cursor is not None:
+                # Never initialize an empty database after a production cutover.
+                if connection.execute("PRAGMA quick_check").fetchall()[0][0] != "ok":
+                    raise ValueError("invalid migrated database")
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise ValueError("invalid migrated references")
+                for table in ("jobs", "results", "events"):
+                    connection.execute(f"SELECT 1 FROM {table} LIMIT 1")
+                current = connection.execute("SELECT coalesce(max(cursor),0) FROM events").fetchone()[0]
+                seq = connection.execute("SELECT seq FROM sqlite_sequence WHERE name='events'").fetchone()
+                if current < minimum_cursor or (seq[0] if seq else 0) < current:
+                    raise ValueError("migrated cursor not preserved")
             connection.execute("PRAGMA journal_mode = DELETE")
             connection.execute("BEGIN IMMEDIATE")
             connection.execute("""
@@ -112,7 +131,13 @@ class Store:
             connection.close()
 
     def _connect(self):
-        connection = sqlite3.connect(self.db_path, timeout=5.0, isolation_level=None)
+        if self.minimum_cursor is None:
+            connection = sqlite3.connect(self.db_path, timeout=5.0, isolation_level=None)
+        else:
+            if self.db_path.is_symlink() or not self.db_path.is_file():
+                raise ValueError("migrated mailbox is missing or unsafe")
+            connection = sqlite3.connect(self.db_path.absolute().as_uri() + "?mode=rw",
+                                         timeout=5.0, isolation_level=None, uri=True)
         try:
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA busy_timeout = 5000")
@@ -301,7 +326,8 @@ class Store:
             "event_id": row["event_id"], "created_at": row["created_at"],
         }
 
-    def publish_result(self, job_id: str, event_id: str, status: str, result: dict) -> dict:
+    def publish_result(self, job_id: str, event_id: str, status: str, result: dict, *,
+                       verify_job=None, require_latest_event=False) -> dict:
         _identifier(job_id, "job_id")
         _client_event_id(event_id)
         if not isinstance(status, str) or status not in REPORTED_STATUSES:
@@ -312,8 +338,19 @@ class Store:
                                     "result_hash": result_hash}))
         with self._transaction() as connection:
             job = self._job(connection, job_id)
+            if verify_job is not None:
+                verify_job(job)
+            prior = None
+            if require_latest_event and job["latest_result_version"]:
+                prior = self._result(connection, job_id, job["latest_result_version"])
+                if prior["event_id"] != event_id:
+                    raise ResultEventConflict()
             previous = self._previous_event(
                 connection, event_id, job_id, "RESULT_REPORTED", request_hash)
+            if prior is not None:
+                if previous is None or previous["data"]["version"] != prior["version"]:
+                    raise ResultEventConflict()
+                return prior
             if previous is not None:
                 return self._result(connection, job_id, previous["data"]["version"])
             version = job["latest_result_version"] + 1
@@ -331,6 +368,23 @@ class Store:
                 (status, version, job_id),
             )
             return self._result(connection, job_id, version)
+
+    def _result_read_transaction(self):
+        return self._transaction()
+
+    def recover_published_result(self, job_id, event_id, status, result, *, verify_job):
+        """After an uncertain commit, accept only an exact event already on the original job."""
+        result_hash = _hash(self._content(result, "result"))
+        with self._result_read_transaction() as connection:
+            job = self._job(connection, job_id)
+            verify_job(job)
+            version = job["latest_result_version"]
+            if version:
+                existing = self._result(connection, job_id, version)
+                if (existing["event_id"], existing["status"], existing["result_hash"]) == (
+                        event_id, status, result_hash):
+                    return existing
+        return None
 
     def get_result(self, job_id: str, version: int | None = None) -> dict:
         _identifier(job_id, "job_id")

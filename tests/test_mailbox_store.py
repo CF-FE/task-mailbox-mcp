@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "mailbox_store.py"
@@ -44,6 +45,25 @@ class MailboxStoreTests(unittest.TestCase):
         payload = self.payload if payload is None else payload
         return self.store.submit_job(job_id, payload, digest(payload))
 
+    def test_migrated_database_never_bootstraps_or_silently_rewinds(self):
+        missing = self.path.with_name("missing.db")
+        with self.assertRaises(ValueError):
+            Store(missing, minimum_cursor=0)
+        self.assertFalse(missing.exists())
+        self.submit()
+        with self.assertRaises(ValueError):
+            Store(self.path, minimum_cursor=2)
+        db = Store(self.path, minimum_cursor=1)
+        self.assertEqual(db.get_job("job-1")["payload"], self.payload)
+        link = self.path.with_name("link.db")
+        link.symlink_to(self.path)
+        with self.assertRaises(ValueError):
+            Store(link, minimum_cursor=1)
+        self.path.rename(missing)
+        with self.assertRaises(ValueError):
+            db.stats()
+        self.assertFalse(self.path.exists())
+
     def test_job_and_results_survive_new_store_instance(self):
         job = self.submit()
         result = self.store.publish_result(
@@ -55,6 +75,57 @@ class MailboxStoreTests(unittest.TestCase):
         self.assertEqual(reopened.get_result("job-1", 1), result)
         self.assertEqual(reopened.get_job("job-1")["status"], "UNKNOWN")
         self.assertEqual(len(reopened.list_events()["events"]), 2)
+
+    def test_bound_verification_and_same_event_publish_share_one_transaction(self):
+        self.submit()
+        arguments = ("job-1", "result-1", "REPORTED_COMPLETED", {"answer": "exact"})
+        seen = []
+
+        def verify_job(job):
+            self.assertEqual(job["payload_hash"], digest(self.payload))
+            seen.append(job["latest_result_version"])
+
+        with patch.object(self.store, "_transaction", wraps=self.store._transaction) as transactions:
+            saved = self.store.publish_result(*arguments, verify_job=verify_job, require_latest_event=True)
+            self.assertEqual(transactions.call_count, 1)
+            again = self.store.publish_result(*arguments, verify_job=verify_job, require_latest_event=True)
+            self.assertEqual(transactions.call_count, 2)
+        self.assertEqual(saved, again)
+        self.assertEqual(seen, [0, 1])
+        self.assertEqual(len(self.store.list_events()["events"]), 2)
+
+    def test_bound_conflicting_concurrent_events_leave_one_version(self):
+        self.submit()
+
+        def publish(n):
+            store = Store(self.path)
+            try:
+                return store.publish_result("job-1", f"event-{n}", "REPORTED_COMPLETED", {"writer": n},
+                                            require_latest_event=True)
+            except MODULE.ResultEventConflict:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(publish, [1, 2]))
+        winner, = [outcome for outcome in outcomes if outcome is not None]
+        self.assertEqual(self.store.get_result("job-1"), winner)
+        self.assertEqual(self.store.get_job("job-1")["latest_result_version"], 1)
+        self.assertEqual(len(self.store.list_events()["events"]), 2)
+
+    def test_recovery_requires_exact_result_id_status_and_digest(self):
+        self.submit()
+        arguments = ("job-1", "result-1", "REPORTED_COMPLETED", {"answer": "exact"})
+
+        def verify_job(job):
+            self.assertEqual(job["payload_hash"], digest(self.payload))
+
+        self.assertIsNone(self.store.recover_published_result(*arguments, verify_job=verify_job))
+        saved = self.store.publish_result(*arguments)
+        self.assertEqual(self.store.recover_published_result(*arguments, verify_job=verify_job), saved)
+        self.assertIsNone(self.store.recover_published_result("job-1", "other", *arguments[2:], verify_job=verify_job))
+        self.assertIsNone(self.store.recover_published_result(*arguments[:2], "UNKNOWN", arguments[3], verify_job=verify_job))
+        self.assertIsNone(self.store.recover_published_result(*arguments[:3], {"answer": "changed"}, verify_job=verify_job))
+        self.assertEqual(len(self.store.list_events()["events"]), 2)
 
     def test_duplicate_submission_returns_original_and_conflict_preserves_it(self):
         original = self.submit()

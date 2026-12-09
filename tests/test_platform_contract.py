@@ -149,6 +149,31 @@ class ContractTest(unittest.TestCase):
                 self.assertEqual(operation.call_count, expected_attempts)
                 self.assertEqual(backoff.call_count, expected_attempts - 1)
 
+    def test_bound_operation_reads_after_lost_ack_without_reissuing_write(self):
+        from unittest.mock import Mock, patch
+        from psycopg.errors import ConnectionTimeout
+        from sqlalchemy.exc import OperationalError
+        from platform_service.database import retry_storage_operation
+
+        expected = {"job_id": "original-job", "event_id": "original-event", "version": 1}
+        fault = OperationalError(None, None, ConnectionTimeout("ambiguous write"), connection_invalidated=True)
+        for elapsed, confirmation, reads in ((1, expected, 1), (1, None, 1), (30, expected, 0)):
+            with self.subTest(elapsed=elapsed, confirmation=confirmation):
+                publish = Mock(side_effect=fault)
+                readback = Mock(return_value=confirmation)
+                with (patch("platform_service.database.monotonic", side_effect=[0, elapsed]),
+                      patch("platform_service.database.sleep") as backoff):
+                    if reads and confirmation:
+                        receipt = retry_storage_operation("publish_result", publish, "original-job", readback=readback)
+                        self.assertEqual(receipt, expected)
+                    else:
+                        with self.assertRaises(OperationalError) as caught:
+                            retry_storage_operation("publish_result", publish, "original-job", readback=readback)
+                        self.assertIs(caught.exception, fault)
+                publish.assert_called_once_with("original-job")
+                self.assertEqual(readback.call_count, reads)
+                self.assertEqual(backoff.call_count, reads)
+
     def test_optional_ui_mount_preserves_api_and_mcp_routes(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
@@ -346,7 +371,8 @@ class ContractTest(unittest.TestCase):
                 with (
                     self.subTest(settings=settings),
                     patch.dict(os.environ, {**base, **settings}, clear=True),
-                    patch("server.GitHubProvider"),
+                    patch("server.MailboxGitHubProvider"),
+                    patch("server.load_writer_policy", return_value=None),
                     patch("server.create_server") as create,
                     patch("server.configured_platform") as platform,
                 ):
@@ -355,6 +381,8 @@ class ContractTest(unittest.TestCase):
                     store, _, _, platform_args = create.call_args.args
                     self.assertIsInstance(store, store_type)
                     self.assertEqual(platform.called, enabled)
+                    if enabled:
+                        self.assertEqual(platform.call_args.kwargs["lazy"], store_type is Store)
                     self.assertEqual(platform_args is not None, enabled)
             for settings in (
                 {"TASK_PLATFORM_UI_ROOT": "/example/ui"},
@@ -366,7 +394,7 @@ class ContractTest(unittest.TestCase):
                 with (
                     self.subTest(settings=settings),
                     patch.dict(os.environ, {**base, **settings}, clear=True),
-                    patch("server.GitHubProvider"),
+                    patch("server.MailboxGitHubProvider"),
                     self.assertRaisesRegex(ValueError, "complete PostgreSQL and access policy"),
                 ):
                     configured_app()

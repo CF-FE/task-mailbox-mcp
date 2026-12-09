@@ -66,7 +66,8 @@ async def smoke(directory):
     auth = MultiAuth(server=oauth, verifiers=MailboxReaderVerifier(
         sha256(token.encode()).digest(), resource="https://example.invalid/mailbox/mcp", scopes=[]))
     store = Store(directory / "mailbox.sqlite3")
-    server = create_server(store, auth, "test-owner", reader_scope=scope)
+    server = create_server(store, auth, "test-owner", reader_scope=scope,
+                           t5_summary_path=directory / "worker-summary.json")
     app = PublicPrefix(server.http_app(path="/mcp", stateless_http=True, json_response=True), "/mailbox")
     for job_id, project_id, changes, recipient, route in (
         ("current", known_project, {}, scope.recipient, "task-mailbox:original-job"),
@@ -116,6 +117,7 @@ async def smoke(directory):
                 for tool, arguments in (
                     ("get_result", {"job_id": "current"}),
                     ("list_events", {}),
+                    ("list_events", {"recipient": "cloud-dot"}),
                     ("mailbox_usage", {}),
                     ("request_cancel", {"job_id": "current", "event_id": "must-not-cancel"}),
                     ("publish_result", {"job_id": "current", "event_id": "must-not-report",

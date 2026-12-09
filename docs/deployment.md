@@ -1,5 +1,17 @@
 # 部署与接入
 
+## 核心信箱切换
+
+2026-12-09 起核心收发独立于观测库。以下统一库部署步骤仅供历史核查。保留平台 URL、访问策略、来源认证、OAuth 目录和签名密钥，保留平台转发及原 Web 开关。平台故障时单独告警，不能用平台查询代替信箱存活探测。
+
+1. 在原服务账户、原平台环境以 python -m platform_service.migrate 执行 postgres-fingerprint。在独立空目录执行 reconcile-to-sqlite --new --target <目录>/mailbox.sqlite3 和 verify-to-sqlite --target <同文件>。核对三表计数和摘要、版本关联、游标与序列、配额、磁盘及日志空间。拒绝复用已有目标。
+2. 确认唯一写者和在途，暂停相关 Worker 定时器，等待当前轮退出，优雅停止服务，核实进程和端口已释放。在另一新目录重新执行上一步导入与对账。任一检查失败则保持原配置，恢复原进程和定时器。
+3. 在最后加载的环境文件同时指定 TASK_MAILBOX_STORAGE_ENGINE=sqlite、TASK_MAILBOX_DATA_DIR 为新目录、TASK_MAILBOX_SQLITE_MIN_CURSOR 为最终 max_event_cursor。原子启用配置，读回有效路径与游标，检查认证、历史 job、用量、原事件分页及观测，恢复原定时器。诊断工具同步加载最后的环境文件。禁止双写。
+4. 回退前同样排空。用 sqlite-fingerprint --target <文件> 和 postgres-fingerprint 与切换收据对比，并重跑 verify-to-sqlite。仅全部相同才可撤去覆盖并恢复原服务。若已有新提交，保全当前 SQLite 及日志，优先在当前库修复或使用兼容版本。跨引擎回退须在隔离目标合并增量、核全表和序列并重新排空核验，禁止直接指回冻结库。
+
+慢链路可在停写前从活动源构建候选。在数据库端对三表分别按稳定主键排序，对全部列序列化后的字节流取 SHA-256。仅在已确认没有额外事件序列时使用此捷径。断线后从已完整接收的偏移续读，逐表校验完整字节摘要，按原列顺序恢复类型，再由同一迁移校验器检查记录、关联、序列与目标摘要。不得把跨连接分段称为单事务快照。排空后用独立的新事务重取三表摘要、游标及序列状态，确认无活动写锁，与导入前和导入后全等才可启用独立新目录。差异、超时、校验缺失一律取消切换并恢复原服务。临时内容留在受限目录，验收后按授权清理。
+
+
 2026-11-14 的 Web 部署修订：日常监控由 Mac 本机 `platform_service.local` 提供，只监听 `127.0.0.1:8767`，免登录、只读连接原 Win PostgreSQL。原 VPS 配置 `TASK_PLATFORM_WEB_ENABLED=false`，关闭页面／浏览器登录／查询／SSE，同时保留 MCP、原 OAuth 和来源上报／回执；缺省 `true` 仅用于兼容原部署。具体配置与当前回执见[本机监控](verification/local-monitor.md)。以下 VPS Web 登录步骤保留为旧部署或显式启用场景的说明，不应据此重新启用当前已关闭入口。
 
 目标是在 VPS 运行独立的 task-mailbox MCP，再把同一个 OAuth HTTPS 端点登记到云端和 Mac Codex／Kimi。原信箱和平台升级的实测分别见[验证总览](verification.md)和 [PostgreSQL 部署验证](verification/postgres-platform.md)。本页描述部署步骤。
@@ -14,7 +26,7 @@
 | 新服务监听 | `127.0.0.1:8766`，首次启动前核端口未占用 |
 | 外部 MCP 地址 | `https://<PUBLIC_HOST>/mailbox/mcp`；占位主机名，路由已验、受保护工具待验 |
 | 公网入口 | 复用获准 HTTPS／反向代理能力，保留既有路径；不直接公开回环服务 |
-| 持久数据 | 原信箱使用 VPS 本机 SQLite。平台切换后业务库使用 Win PostgreSQL，OAuth 状态及稳定密钥继续留 VPS |
+| 持久数据 | 核心信箱使用 VPS 本机 SQLite，观测平台使用 Win PostgreSQL，OAuth 状态及稳定密钥继续留 VPS |
 | 客户端 | 云端 Dot、Mac Codex／Kimi 使用同一个对外端点，各自完成 OAuth 授权 |
 
 `<PUBLIC_HOST>`、`<APP_DIR>`、`<STATE_DIR>`、`<ENV_FILE>` 均为示意占位值。基础环境变量及单元参见 [.env.example](../.env.example)和 [systemd 模板](../deployment/task-mailbox.service)。HTTPS 路由以宿主既有入口的实际配置为准。
@@ -43,7 +55,7 @@ python3 -m venv .venv
 
 应用进程使用专用低权限运行身份，状态目录只允许该身份及获准管理员访问。原 SQLite 使用本机持久磁盘、rollback journal 和同步 FULL。
 
-切换前结果直接存 SQLite。服务没有额外结果文件双写，也不自动清理记录、重派任务或执行外部操作。容量不足时应明确写入失败。
+当前结果直接存 SQLite。服务没有额外结果文件双写，也不自动清理记录、重派任务或执行外部操作。容量不足时应明确写入失败。
 
 可采用 [prepare-host.sh](../deployment/prepare-host.sh)准备独立运行账户、源码、虚拟环境和 systemd 单元，并将 [configure-private.py](../deployment/configure-private.py)复制到模板默认应用目录。准备脚本不启动或公开服务、不登记客户端；仅在新服务环境文件尚不存在时生成其独立签名密钥。不要为部署读取、复制或改写用户其他已有密钥；新服务 OAuth 配置按下节由公子在宿主 TTY 填入，登录授权由公子完成。
 
@@ -60,6 +72,12 @@ python3 -m venv .venv
 | `TASK_MAILBOX_MAX_JOBS` | `10000` | 保存的 job 总数，包含已报告结果者；满额拒新 ID，原 ID 可查询／重传 |
 | `TASK_MAILBOX_MAX_OAUTH_BYTES` | `8388608` | 专用 OAuth 后端目录的保守拒写字节预算，要求单进程唯一写者 |
 | `TASK_MAILBOX_MAX_OAUTH_FILES` | `512` | 专用 OAuth 后端文件预算，不是宿主文件系统硬配额 |
+| `TASK_MAILBOX_T5_RECONCILIATION_FILE` | 未设置 | 启用时填 Worker 原子发布的摘要绝对路径。文件由 root 持有，组为信箱进程主组，权限 `0640`。 |
+| `TASK_MAILBOX_T5_ROUTING_DIR` | 未设置 | 启用逐单接管时填路由绝对路径。路由目录和 `bindings/` 归 root 所有，仅向需读服务授予遍历和读取。锁与绑定为 `0644 root:root`。 |
+
+早期单笔试点通过 `/etc/task-mailbox/t5-writer.json` 保留原绑定。该文件包含 `schema_version`（整数 `1`）、试点 `job_id` 和 Worker 在本服务动态注册取得的 `client_id`，权限为 `0640 root:task-mailbox`。更改该静态绑定需先停对应写入并核清在途，重启信箱后复核。将 `job_id` 设为 `null` 可移除静态试点绑定并保留专用客户端身份。确认专用凭据已经撤销后才移除该文件。文件缺省时沿原认证处理，文件存在但无效时拒绝启动。
+
+逐单接管沿用该专用 `client_id`。由受管进程在同一 `routing.lock` 上取得排他锁，再原子切换 `bindings/<sha256(job_id)>.json`。保留锁文件 inode。每条绑定须在原信箱写入之前发布并读回代数和摘要。回退先将受影响绑定置为 `drain`，禁止新下发并核清未回报，再按原证据将已清项置为 `returned`。切换全过程保留原事件号。旧单笔配置优先级保持，逐单绑定切换无需重启。
 
 配额可配置，不自动扩额或清理旧数据。已有数据库超过新预算时明确拒绝，不靠删除历史腾空间。数据库写满后，读取已存结果和相同 ID 对账仍是保全路径，但不能假定还能新增结果、事件或读确认。
 
@@ -115,9 +133,9 @@ systemd 的进程重启只恢复信箱服务，不触发任务执行，也不拉
 
 最后按 [双向验证步骤](verification.md#双向-nonce-验证)执行一轮数据闭环：Dot 提交，Mac 读取并回传，Dot 读取并核精确版本／摘要；再由 Mac 提交、Dot 回传、Mac 读取。分别记录调用者、原任务、版本与实际读取。只连接到 MCP 不会自动通知、唤醒或派发本地任务。
 
-## 协作平台切换到 PostgreSQL
+## 历史部署记录 · 协作平台切换到 PostgreSQL
 
-2026-11-14 已完成统一 Win PostgreSQL 切换，当前生产使用 `TASK_MAILBOX_STORAGE_ENGINE=postgresql`。原信箱三表摘要和游标核对通过，原 SQLite 原位保留且不再生产写入。两次早期远端 smoke 的失败、定向补测与实际切换分别记在[首期验证](verification/platform-v1.md)，浏览器认证与 P95 仍待验。更新现有统一实例时保留 PostgreSQL 模式，不重复导入原库或直接采用下述分阶段配置。
+2026-11-14 已完成统一 Win PostgreSQL 切换，当时生产使用 `TASK_MAILBOX_STORAGE_ENGINE=postgresql`。原信箱三表摘要和游标核对通过，原 SQLite 原位保留且不再生产写入。两次早期远端 smoke 的失败、定向补测与实际切换分别记在[首期验证](verification/platform-v1.md)，浏览器认证与 P95 仍待验。2026-12-09 起核心收发按页首方案独立运行。下列旧步骤不可套用到当前生产。
 
 ### 可选分阶段部署（仅适用于尚未迁移的 SQLite 实例）
 

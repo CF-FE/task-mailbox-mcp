@@ -40,8 +40,8 @@ def database_engine(dsn, *, require_tls=False, service_timeouts=False):
     )
 
 
-def retry_storage_operation(tool_name, operation, *args):
-    """Retry one replay-safe operation, reserving time for pool wait and reconnect."""
+def retry_storage_operation(tool_name, operation, *args, readback=None):
+    """Retry once within the reconnect budget, or use a supplied read-only receipt check."""
     started = monotonic()
     try:
         return operation(*args)
@@ -54,9 +54,15 @@ def retry_storage_operation(tool_name, operation, *args):
         # Reserve 25s for the next pool wait and connection attempt within the 55s budget.
         if not transient or monotonic() - started + 0.25 > 30:
             raise
-        log_storage_failure(tool_name, uuid4().hex, error, next_attempt=2)
-    sleep(0.25)
-    return operation(*args)
+        log_storage_failure(tool_name if readback is None else tool_name + "_readback",
+                            uuid4().hex, error, next_attempt=2)
+        sleep(0.25)
+        if readback is None:
+            return operation(*args)
+        confirmed = readback()
+        if confirmed is None:
+            raise
+        return confirmed
 
 
 def configured_engine(*, service_timeouts=False):
@@ -118,6 +124,12 @@ class PostgresStore(Store):
             connection.exec_driver_sql(
                 "SELECT value FROM platform_cursors WHERE stream = 'mailbox' FOR UPDATE"
             ).scalar_one()
+            yield LegacyConnection(connection)
+
+    @contextmanager
+    def _result_read_transaction(self):
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("SET TRANSACTION READ ONLY")
             yield LegacyConnection(connection)
 
     def _append_event(self, connection, event_id, job_id, event_type, request_hash, data):
