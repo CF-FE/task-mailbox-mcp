@@ -128,7 +128,9 @@ async def smoke(directory):
                 assert store.get_job("current") == current
             async with Client(url, auth="owner-token") as owner:
                 assert len(await owner.list_tools()) == 9
-                assert (await owner.call_tool("get_job", {"job_id": "foreign-project"})).data == store.get_job("foreign-project")
+                owner_job = (await owner.call_tool("get_job", {"job_id": "foreign-project"})).data
+                assert not owner_job.pop("report_check")["can_report_as_assigned_recipient"]
+                assert owner_job == store.get_job("foreign-project")
             async with Client(url, auth="other-token") as other:
                 denied = await other.call_tool("get_job", {"job_id": "current"}, raise_on_error=False)
                 assert denied.is_error and "AUTHORIZATION_DENIED" in denied.content[0].text

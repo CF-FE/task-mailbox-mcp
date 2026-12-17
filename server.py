@@ -158,6 +158,29 @@ def create_server(store, auth, allowed_login, platform=None, *, reader_scope=Non
             "idempotentHint": True, "openWorldHint": False}
     write = {**read, "readOnlyHint": False}
 
+    def report_route(job, token, binding):
+        """Single-job observation only. No delegated identity or business permission."""
+        payload = job["payload"]
+        route = "ordinary"
+        if legacy_job(job["job_id"]):
+            route = "managed"
+        elif dynamic_job(job["job_id"]):
+            route = binding["mode"] if binding else "unbound"
+        client = (token.claims or {}).get(OAUTH_CLIENT_CLAIM) if token else None
+        if route not in {"ordinary", "returned"}:
+            reason = "routing_unconfirmed" if route == "unbound" else "worker_reserved"
+        elif not isinstance(client, str) or not client or account_guard.is_managed_client(token):
+            reason = "caller_not_confirmed"
+        elif payload.get("recipient") != "cloud-dot" or payload.get("report_route") != "task-mailbox:original-job":
+            reason = "different_recipient_or_route"
+        elif job.get("cancel_requested") is not False:
+            reason = "cancelled_or_unknown"
+        elif job.get("latest_result_version") != 0:
+            reason = "check_existing_result"
+        else:
+            reason = "original_route"
+        return {"routing": route, "reason": reason, "can_report_as_assigned_recipient": reason == "original_route"}
+
     @server.tool(annotations=read)
     def whoami() -> dict:
         """Return the authenticated account, not a caller-supplied sender alias."""
@@ -207,7 +230,9 @@ def create_server(store, auth, allowed_login, platform=None, *, reader_scope=Non
         if isinstance(get_access_token(), MailboxReaderToken):
             if reader_scope is None or not reader_scope.permits(job):
                 raise ToolError("NOT_FOUND: the requested record does not exist")
-        elif dynamic_job(job_id):
+            return job
+        binding = None
+        if dynamic_job(job_id):
             try:
                 with hold_binding(t5_routing_dir, job_id) as binding:
                     if binding is not None:
@@ -216,7 +241,7 @@ def create_server(store, auth, allowed_login, platform=None, *, reader_scope=Non
                         job["t5_binding"] = binding_receipt(binding)
             except RoutingUnavailable:
                 raise ToolError("ROUTING_UNAVAILABLE: unable to verify the job routing") from None
-        return job
+        return {**job, "report_check": report_route(job, get_access_token(), binding)}
 
     @server.tool(annotations=read)
     def list_events(cursor: int = 0, limit: int = 50,

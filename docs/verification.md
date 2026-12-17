@@ -420,3 +420,7 @@ Vultr sqlite-t55-48e69a22f577 沿用原 SQLite、OAuth 与路由锁。标准业�
 ### 2026-12-09 T5.6 工作区首次接管
 
 Vultr sqlite-t56-a36e0759a66a，原 SQLite 与 OAuth 未迁移。root 隔离 test_t5*.py 16/16 及 smoke_t5_routing.py 通过。生产受控单从游标 124 入箱，回报事件 125，结果 v1，SHA-256 745f05a4d8b5ae328f116eb778ce9a6691ac1f8343ac1cfed9f83412c464ccfa。下一轮摘要 current，9 matched，0 例外。此为传输和同号去重验证。
+
+## 2026-12-17 单件原路回报预检
+
+VPS 独立目录，临时 SQLite 和模拟 OAuth 回环，四项 smoke（基础 MCP、服务读者、受管客户端及动态路由）与 16 项 T5 单测通过。普通件不依赖摘要，受管、无绑定、已有结果不指示首报。Mac 非 root 环境无法模拟 root 所属路由文件，已在目标宿主隔离复验。真实业务回件和业务验收分别留待原经办人与负责人回证。

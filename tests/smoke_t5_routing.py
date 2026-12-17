@@ -92,6 +92,9 @@ async def exercise(directory):
             assert (await worker.call_tool("whoami")).data["t5_routing"] is True
             read = (await old.call_tool("get_job", {"job_id": first_id})).data
             assert read["t5_binding"] == binding_receipt(first)
+            assert read["report_check"]["reason"] == "worker_reserved"
+            unbound = (await old.call_tool("get_job", {"job_id": racing_id})).data
+            assert unbound["report_check"]["reason"] == "routing_unconfirmed"
             await denied(old, first_id, first["event_id"], result_one)
             await denied(worker, first_id, first["event_id"], result_one)
 

@@ -83,12 +83,17 @@ async def check_writer(directory):
             ident = (await old.call_tool("whoami")).data
             assert (ident["subject"], ident["oauth_client_id"]) == ("1777", old_client)
             assert "t5_writer_job_id" not in ident
+            async def check_route(job_id):
+                return (await old.call_tool("get_job", {"job_id": job_id})).data["report_check"]
+            assert (await check_route(managed_id))["reason"] == "worker_reserved"
+            assert (await check_route(other_id))["can_report_as_assigned_recipient"]
             error = await old.call_tool("publish_result", result_args, raise_on_error=False)
             assert error.is_error and "AUTHORIZATION_DENIED" in error.content[0].text
             assert store.get_job(managed_id)["latest_result_version"] == 0
             other = (await old.call_tool("publish_result", {**result_args, "job_id": other_id,
                                                             "event_id": "unmanaged-event"})).data
             assert other["version"] == 1
+            assert (await check_route(other_id))["reason"] == "check_existing_result"
         async with Client(origin + "/mailbox/mcp", auth=worker_token) as worker:
             ident = (await worker.call_tool("whoami")).data
             assert (ident["subject"], ident["oauth_client_id"]) == ("1777", worker_client)

@@ -176,3 +176,5 @@ systemd 的进程重启只恢复信箱服务，不触发任务执行，也不拉
 ### T5.6 工作区委托
 
 若标准件投影包含新委托字段，publish_result 还要求相同项目的 active_jobs 包含当前 job、report_enabled 为真且 eligible_after 已生效。relay_enabled 可单独关闭。投影只供当前受管身份在原路由锁内核权，不能用于其他任务或签发核证。撤权先使原投影失效，已落库结果仍按原事件读回。兼容版本不能退到只校验项目且忽略工作区 job 约束的版本。
+
+单件回报预检沿现有 get_job 随服务部署。核当前 systemd WorkingDirectory 和 ExecStart，以实际运行版本为基准，不能用安装根的历史 server.py。保留原数据库、OAuth、写者策略和运行限制。隔离测试后只切代码目录，读回原 job 的 report_check 与结果版本，禁止试写。回退撤销本次路径覆盖，重载并重启原服务，恢复后按原 job 核对结果，预检缺失时暂停依赖该判定的回报。

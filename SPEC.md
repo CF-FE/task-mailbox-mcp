@@ -144,3 +144,9 @@ ARCHITECTURE TRIAGE
 稳定报告事件为 `transport-probe-` 加规范化 `[job_id,payload_hash]` 的 SHA-256。同事件同内容回查或补传，不创建新版本；冲突拒绝。取消或到期后拒绝首次新增报告，已持久的原报告仍可查回、补传。移除单件 grant 不删除任务、结果、游标、OAuth 或历史处理记录。origin/origin_ref 在此模式下是宿主预授权的试验说明，不能冒充实际云端调用者或调度运行证明。
 
 沿原云端 Dot 已有检查计划预设这件请求，保存配置时不提交、不立即运行。自然运行先查原 job，仅明确 NOT_FOUND 才提交同一冻结包；超时或未知只按原 ID 对账。提交后按获准等待时间读取精确结果版本，核完整内容/hash 再写固定 ACK。首发和读取均由原 Dot 完成，Mac 不代 ACK。配置步骤与无人干预的运行分别留证，不把网页预投单、共享账号或计划刻点当作自然首发证据。
+
+### 单件原路回报预检
+
+普通 OAuth 调用 get_job 增加 report_check。先由原账户中间件鉴权，按当前单件路由和客户端角色计算，不读取全局摘要。服务只读身份只取原件。routing 为 ordinary 或已交还的 returned、连接有可核客户端且非 Worker、原收件人为 cloud-dot、report_route 为 task-mailbox:original-job、未取消且结果版本为 0 时，can_report_as_assigned_recipient 为 true。此值只表示获指派收件方的当前传输条件，不能从共享 OAuth 账号推断实际经办人或业务授权。仍需核原委托与实际身份。Worker 专管、prepared、drain、动态单无绑定、未知连接、错路、取消及已有结果均不指示普通收件人首报。权威绑定读取异常沿原错误拒绝。
+
+读取不加写权。写入继续由 publish_result 按实时路由校验，重传使用原事件 ID 和原内容。普通信箱支持多个结果版本，预检不提供排他锁。跨班先对账，读取失败不可推定没有回件。
