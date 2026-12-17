@@ -20,6 +20,7 @@ from fastmcp.server.dependencies import get_access_token
 from fastmcp.server.middleware import Middleware
 
 from mailbox_store import ResultEventConflict, Store
+from project_return import digest, project_return
 from oauth_storage import build_oauth_storage
 from platform_service import APP_VERSION
 from service_reader import MailboxReaderToken, TOOLS as READER_TOOLS, configured_reader
@@ -223,14 +224,31 @@ def create_server(store, auth, allowed_login, platform=None, *, reader_scope=Non
             return {**stats, "storage_engine": "sqlite"}
         return stats
 
+    def with_return(job, reader=False):
+        if legacy_job(job["job_id"]) or dynamic_job(job["job_id"]):
+            return job
+        args = project_return(job, lambda key, v: invoke("get_result", store.get_result, key, v))
+        if not args:
+            return job
+        if reader:
+            return {"job_id": job["job_id"], "project_receipt_sha256": digest(args)}
+        return {**job, "project_receipt": args}
+
     @server.tool(annotations=read)
     def get_job(job_id: str) -> dict:
         """Read the original job and reported state, including any verified T5 binding."""
         job = invoke("get_job", store.get_job, job_id)
         if isinstance(get_access_token(), MailboxReaderToken):
-            if reader_scope is None or not reader_scope.permits(job):
-                raise ToolError("NOT_FOUND: the requested record does not exist")
-            return job
+            if reader_scope is not None and reader_scope.permits(job):
+                return job
+            # Separate proof projection. Never disclose a cloud inbox payload to the service reader.
+            if (reader_scope is not None and job_id.startswith("review-")
+                    and job["payload"].get("project_receipt") == "lead-v1"
+                    and reader_scope.permits_receipt(job)):
+                proof = with_return(job, reader=True)
+                if "project_receipt_sha256" in proof and "payload" not in proof:
+                    return proof
+            raise ToolError("NOT_FOUND: the requested record does not exist")
         binding = None
         if dynamic_job(job_id):
             try:
@@ -241,7 +259,10 @@ def create_server(store, auth, allowed_login, platform=None, *, reader_scope=Non
                         job["t5_binding"] = binding_receipt(binding)
             except RoutingUnavailable:
                 raise ToolError("ROUTING_UNAVAILABLE: unable to verify the job routing") from None
-        return {**job, "report_check": report_route(job, get_access_token(), binding)}
+        check = report_route(job, get_access_token(), binding)
+        if not account_guard.is_managed_client(get_access_token()):
+            job = with_return(job)
+        return {**job, "report_check": check}
 
     @server.tool(annotations=read)
     def list_events(cursor: int = 0, limit: int = 50,

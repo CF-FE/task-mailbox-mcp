@@ -88,11 +88,17 @@ class MailboxReaderScope:
     workspace_id: str
     recipient: str
 
+    def permits_receipt(self, job):
+        return self._matches(job, "cloud-dot")
+
     def permits(self, job):
+        return self._matches(job, self.recipient)
+
+    def _matches(self, job, recipient):
         payload = job.get("payload")
         if not isinstance(payload, dict):
             return False
-        if (payload.get("recipient") != self.recipient
+        if (payload.get("recipient") != recipient
                 or payload.get("report_route") != "task-mailbox:original-job"):
             return False
         target = payload.get("target")

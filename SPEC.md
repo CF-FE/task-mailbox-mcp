@@ -150,3 +150,11 @@ ARCHITECTURE TRIAGE
 普通 OAuth 调用 get_job 增加 report_check。先由原账户中间件鉴权，按当前单件路由和客户端角色计算，不读取全局摘要。服务只读身份只取原件。routing 为 ordinary 或已交还的 returned、连接有可核客户端且非 Worker、原收件人为 cloud-dot、report_route 为 task-mailbox:original-job、未取消且结果版本为 0 时，can_report_as_assigned_recipient 为 true。此值只表示获指派收件方的当前传输条件，不能从共享 OAuth 账号推断实际经办人或业务授权。仍需核原委托与实际身份。Worker 专管、prepared、drain、动态单无绑定、未知连接、错路、取消及已有结果均不指示普通收件人首报。权威绑定读取异常沿原错误拒绝。
 
 读取不加写权。写入继续由 publish_result 按实时路由校验，重传使用原事件 ID 和原内容。普通信箱支持多个结果版本，预检不提供排他锁。跨班先对账，读取失败不可推定没有回件。
+
+### 普通核查结果交项目负责人
+
+逐单选择。原生 Agent 在原卡发布以 G8-REVIEW/1 独占首行的请求，明确核查范围与项目核收意图。原请求方使用 review-<评论 UUID> 作为唯一 job_id，origin_task_id 为同一 UUID，project_receipt 为 lead-v1，recipient 为 cloud-dot，report_route 为 task-mailbox:original-job。target 严格包含 instance_id、workspace_id、project_id、issue_id、thread_id（根）、comment_id（请求）、lead_id（当前 Agent 负责人）。不从自由文本、发送方别名或收件人推定权限。
+
+经办人核实委托后按原事件回报。只有持久化最新版本 REPORTED_COMPLETED、报告 reporter 为 cloud-dot、source_comment_id 匹配、finding 为 verified、gap 或 conflict 时，原 OAuth get_job 才为该单生成 project_receipt 参数。报告人字段是自报，不证明账户之外的身份。其他状态、取消、受管及旧格式不生成。未验证的报告正文不带入原帖。参数按原号及版本确定，勿修改，禁止在测试中使用真实业务原件。
+
+原服务读者读取上述非本收件人的单件时，仅在原实例、工作区及实时项目归属通过且明确选用该回程时返回 job_id 和 project_receipt_sha256。其他非本人信箱记录仍不可见。摘要基于参数 JSON 的 UTF-8、键排序、紧凑分隔、非 ASCII 原样计算。没有新增工具、写权、结果正文读取或后台执行。由原授权巡查使用独立 Multica 连接执行原线程接续。已报告、送达、Run、负责人具名核收与业务许可分别对账。

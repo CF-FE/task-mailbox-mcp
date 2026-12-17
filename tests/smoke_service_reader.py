@@ -90,6 +90,14 @@ async def smoke(directory):
         }
         store.submit_job(job_id, payload, _hash(_json(payload)))
 
+    parent = str(uuid4())
+    key = "review-" + parent
+    target = dict(instance_id=scope.instance_id, workspace_id=workspace, project_id=known_project,
+                  comment_id=parent, issue_id=str(uuid4()), thread_id=str(uuid4()), lead_id=str(uuid4()))
+    payload = dict(schema_version=1, origin_task_id=parent, sender="fixture", recipient="cloud-dot",
+                   report_route="task-mailbox:original-job", target=target, content="check",
+                   project_receipt="lead-v1")
+    store.submit_job(key, payload, _hash(_json(payload)))
     project_workspaces = {known_project: workspace, other_project: other_workspace}
 
     async def check(origin):
@@ -103,6 +111,24 @@ async def smoke(directory):
                 assert identity == {"subject": SUBJECT, "service": "task-mailbox", "execution_enabled": False}
                 current = (await reader.call_tool("get_job", {"job_id": "current"})).data
                 assert current == store.get_job("current")
+                async def read_return():
+                    reply = await reader.call_tool("get_job", {"job_id": key}, raise_on_error=False)
+                    return {} if reply.is_error else reply.data
+                assert "project_receipt_sha256" not in await read_return()
+                result = dict(reporter="cloud-dot", source_comment_id=parent, finding="gap", summary="private")
+                store.publish_result(key, "fixture-report", "REPORTED_COMPLETED", result)
+                proof = await read_return()
+                assert set(proof) == {"job_id", "project_receipt_sha256"} and "private" not in str(proof)
+                async with Client(url, auth="owner-token") as g8:
+                    job = (await g8.call_tool("get_job", {"job_id": key})).data
+                    args = job["project_receipt"]
+                    assert _hash(_json(args)) == proof["project_receipt_sha256"]
+                    assert args["target_id"] == target["lead_id"] and "private" not in str(args)
+                    assert args == (await g8.call_tool("get_job", {"job_id": key})).data["project_receipt"]
+                    store.publish_result(key, "fixture-second", "REPORTED_COMPLETED", result)
+                    assert (await read_return())["project_receipt_sha256"] != proof["project_receipt_sha256"]
+                    store.publish_result(key, "fixture-unknown", "UNKNOWN", result)
+                    assert "project_receipt_sha256" not in await read_return()
                 missing = (await reader.call_tool("get_job", {"job_id": "missing"}, raise_on_error=False))
                 for job_id in ("new-project", "foreign-project", "missing-project", "noncanonical-project",
                                "unknown-project", "other-workspace", "other-instance", "other-recipient",
