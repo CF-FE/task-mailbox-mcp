@@ -1,5 +1,40 @@
 # 部署与接入
 
+## 现行运维入口
+
+2026-12-23 起，**升级、备份和排查信箱进程都从 JP 开始**。云端与桌面继续使用原 HTTPS 地址，无需重新登记客户端。见[本次核验](verification.md#2026-12-23-信箱迁至-jp)。
+
+| 位置 | 职责与检查项 |
+| --- | --- |
+| Vultr | Caddy 保留原 MCP、OAuth 发现和回调、观测上报及回执路径。回环 `8766` 由 `migration-forward@8766.socket` 接收，转到 JP 私网同号端口。旧 `task-mailbox.service`、`task-mailbox-pg-forward.service` 应保持停用且禁用自启。 |
+| JP | 同名转发 socket 仅允许 Vultr 私网来源，送到 `127.0.0.1:8766`。唯一运行的 `task-mailbox.service` 在此处理 OAuth、MCP 和观测请求。保留 `TASK_PLATFORM_WEB_ENABLED=false`。 |
+| JP → Win | JP 的 `task-mailbox-pg-forward.service` 将本机回环 `25432` 经私网 SSH 转到 Win PostgreSQL 回环。观测和平台会话仍需这条链路。参见[接线与核验](../deployment/windows/README.md#vps-接线)。 |
+| Mac | 本机监控继续通过局域网直读已授权的 Win 数据，不经过公网代理。 |
+
+分别在两端执行以下只读检查。预期两端转发 socket 均为 `active`、`enabled`。按需激活的代理进程在空闲时可能退出。
+
+```bash
+systemctl show -p ActiveState,UnitFileState task-mailbox.service task-mailbox-pg-forward.service migration-forward@8766.socket
+ss -lnt 'sport = :8766'
+curl -fsS --max-time 10 http://127.0.0.1:8766/.well-known/oauth-authorization-server/mailbox
+```
+
+若 JP 正常而 Vultr 失败，依次查两端转发单元、EasyTier 路径及允许来源。两端正常但公网异常时查 Vultr 的 TLS 和路径匹配。保留现网逐路径授权范围，勿用仓库宽匹配示例覆盖现网。平台查询失败时另查 JP 的 SSH 转发、Win 服务、TLS 与 schema。只读 `mailbox_usage` 验证 SQLite，无法证明观测可用。
+
+### 备份与恢复
+
+- **先定位生产文件。** 在 JP 读取 `systemctl show task-mailbox -p MainPID,WorkingDirectory,FragmentPath,DropInPaths,EnvironmentFiles`。以运行进程最终加载的 `$TASK_MAILBOX_DATA_DIR/mailbox.sqlite3` 和 `$FASTMCP_HOME/bounded-oauth/` 为准。前者由 `sqlite-core.env` 覆盖基础配置。不要只备份旧默认目录或 Vultr 的停写副本。只提取必要的路径，不打印整份环境。
+- **区分在线库副本与完整恢复点。** 单独在线复制 SQLite 用 SQLite backup API 写入新的受限目标。整套恢复点需协调 T5 与其他写入方，排空请求、停写后再保存数据库、完整 OAuth 目录及配套配置。保护 `/etc/task-mailbox/` 下的稳定签名材料、OAuth 配置、平台策略与连接、网关读者摘要及写者策略。单独受控保管 PG 转发专用凭据、固定主机身份与 TLS 根证书。记录在用发行清单、systemd 单元和覆盖文件、属主权限及 T5 路由 ACL。敏感材料加密保管，不进仓库。Win 观测库由该实例单独管理。
+- **隔离恢复。** 对副本检查 SQLite 完整性及外键，在发行目录以匹配的解释器执行 `python -m platform_service.migrate sqlite-fingerprint --target "<副本路径>"`，比对同一时间点三表计数、摘要、游标与序列。核对 OAuth 文件清单及签名材料配对，避免在生产上启动第二个写者。由 T5 重新生成当前对账摘要，核对绑定、撤权和原结果版本，不能用旧运行时摘要恢复授权。
+- 以上为操作步骤。切换时的摘要核对不代表已建立定时异机备份或通过整机恢复演练。
+
+### 升级与回退
+
+1. 在 JP 核对实际 `ExecStart`、工作目录、解释器、最后生效的 drop-in 和数据位置。现网代码与虚拟环境可来自不同发行目录。按固定提交准备独立候选及[平台依赖](../requirements-platform.lock.txt)，保留资源上限和读写边界。下文的基础安装脚本只适合新环境，不用于覆盖生产配置。
+2. 先在隔离环境验证 Store、MCP、OAuth 存储、受限读取和 T5 路由。以信箱身份确认可通过 JP 的 `multica-mailbox-project.socket` 读取获准项目，并能读取路由目录与对账摘要。另以服务身份通过转发核验平台库版本和访问策略，避免只看 SSH 进程。
+3. 核对在途，暂停关联写者并取得恢复点。停止 JP 上的原进程并确认退出，再切换应用版本。单元变更后执行 `systemctl daemon-reload`，仅启动目标实例。核对服务、监听及上述两端请求，再查公网 issuer、无凭据 MCP 的 401、原客户端 `mailbox_usage`、原任务版本及平台读取。按原号对账后恢复写入方。正常版本更新无需改 Vultr 路由。
+4. 失败时先保留最新状态，优先让兼容的上一版在 JP 使用当前数据。跨主机退回须重新停写、迁回最新 SQLite 和 OAuth、核对游标及 T5 权限、解除原回环端口冲突后再切路由。禁止直接启动 Vultr 的旧写者或恢复冻结的 PostgreSQL 信箱表。旧凭据和授权仅盘点，轮换或撤销另按明确授权办理。
+
 ## 核心信箱切换
 
 2026-12-09 起核心收发独立于观测库。以下统一库部署步骤仅供历史核查。保留平台 URL、访问策略、来源认证、OAuth 目录和签名密钥，保留平台转发及原 Web 开关。平台故障时单独告警，不能用平台查询代替信箱存活探测。
@@ -14,19 +49,19 @@
 
 2026-11-14 的 Web 部署修订：日常监控由 Mac 本机 `platform_service.local` 提供，只监听 `127.0.0.1:8767`，免登录、只读连接原 Win PostgreSQL。原 VPS 配置 `TASK_PLATFORM_WEB_ENABLED=false`，关闭页面／浏览器登录／查询／SSE，同时保留 MCP、原 OAuth 和来源上报／回执；缺省 `true` 仅用于兼容原部署。具体配置与当前回执见[本机监控](verification/local-monitor.md)。以下 VPS Web 登录步骤保留为旧部署或显式启用场景的说明，不应据此重新启用当前已关闭入口。
 
-目标是在 VPS 运行独立的 task-mailbox MCP，再把同一个 OAuth HTTPS 端点登记到云端和 Mac Codex／Kimi。原信箱和平台升级的实测分别见[验证总览](verification.md)和 [PostgreSQL 部署验证](verification/postgres-platform.md)。本页描述部署步骤。
+以下为首次安装和客户端接入参考。生产操作以[现行运维入口](#现行运维入口)为准。原信箱和平台升级的实测分别见[验证总览](verification.md)和 [PostgreSQL 部署验证](verification/postgres-platform.md)。本页描述部署步骤。
 
 ## 既有环境与本次落点
 
-已回读的 VPS 运行时为 Python 3.14.4、FastMCP 4.0.11、MCP 2.3.0、uvicorn 0.54.0。新服务使用独立源码目录、虚拟环境、状态目录和 systemd 单元，不向既有 Gitee 虚拟环境安装依赖。
+已回读的 JP 运行时为 Python 3.14.4、FastMCP 4.0.11、MCP 2.3.0、uvicorn 0.54.0。新服务使用独立源码目录、虚拟环境、状态目录和 systemd 单元，不向既有 Gitee 虚拟环境安装依赖。
 
 | 项目 | 本次约束 |
 | --- | --- |
 | 既有 Gitee | 保留回环 `8765`、已登记 URL、认证和进程 |
 | 新服务监听 | `127.0.0.1:8766`，首次启动前核端口未占用 |
-| 外部 MCP 地址 | `https://<PUBLIC_HOST>/mailbox/mcp`；占位主机名，路由已验、受保护工具待验 |
+| 外部 MCP 地址 | `https://<PUBLIC_HOST>/mailbox/mcp`；占位主机名，沿用原入口 |
 | 公网入口 | 复用获准 HTTPS／反向代理能力，保留既有路径；不直接公开回环服务 |
-| 持久数据 | 核心信箱使用 VPS 本机 SQLite，观测平台使用 Win PostgreSQL，OAuth 状态及稳定密钥继续留 VPS |
+| 持久数据 | 核心信箱使用 JP 本机 SQLite，观测平台使用 Win PostgreSQL，OAuth 状态及稳定密钥由 JP 加载 |
 | 客户端 | 云端 Dot、Mac Codex／Kimi 使用同一个对外端点，各自完成 OAuth 授权 |
 
 `<PUBLIC_HOST>`、`<APP_DIR>`、`<STATE_DIR>`、`<ENV_FILE>` 均为示意占位值。基础环境变量及单元参见 [.env.example](../.env.example)和 [systemd 模板](../deployment/task-mailbox.service)。HTTPS 路由以宿主既有入口的实际配置为准。
@@ -121,7 +156,7 @@ systemd 的进程重启只恢复信箱服务，不触发任务执行，也不拉
 - MCP 的认证挑战与授权服务器发现可由真实客户端读取，回调不会落到 Gitee 或其他应用。
 - Streamable HTTP 的请求、会话与响应能穿过代理；HTTP 200 不能替代真实 MCP `initialize`、`tools/list` 和工具读写。
 
-带前缀的 OAuth discovery 已在临时回环测试通过；本轮生产 HTTPS 的两类 discovery、受保护 MCP 的 401 挑战和无凭据 token POST 已实测。真实授权后的 MCP 工具调用尚未通过，不应将路由样本宣布为整条链路通过。先验证未认证访问受到保护，再在用户完成授权后验证允许主体；不要在公开命令、截图、日志或报告中粘贴访问令牌。
+带前缀的 OAuth discovery 已在临时回环测试通过；本轮生产 HTTPS 的两类 discovery、受保护 MCP 的 401 挑战和无凭据 token POST 已实测。当前工具级回读见[验证记录](verification.md)。先验证未认证访问受到保护，再在用户完成授权后验证允许主体；不要在公开命令、截图、日志或报告中粘贴访问令牌。
 
 ## 6. 登记云端和 Mac 客户端
 
@@ -159,7 +194,7 @@ systemd 的进程重启只恢复信箱服务，不触发任务执行，也不拉
 
 ### Multica 网关只读身份
 
-在获准的工作区启用独立服务身份 `service:multica-mailbox-reader`。在 Vultr 本地产生 `tmbr-` 加 32 个随机字节的十六进制值。持有原值的凭据文件交给网关的 systemd `LoadCredential`。信箱用单独的私有环境文件配置其 SHA-256、Multica 实例标识、原生工作区 UUID 和收件人。四项同时生效，留空或部分配置会拒绝启动。未设置四项时服务身份关闭。
+在获准的工作区启用独立服务身份 `service:multica-mailbox-reader`。现有凭据沿用。新授权时在 JP 本地产生 `tmbr-` 加 32 个随机字节的十六进制值。持有原值的凭据文件交给网关的 systemd `LoadCredential`。信箱用单独的私有环境文件配置其 SHA-256、Multica 实例标识、原生工作区 UUID 和收件人。四项同时生效，留空或部分配置会拒绝启动。未设置四项时服务身份关闭。
 
 网关通过原 HTTPS MCP 地址使用凭据。工具发现和调用限于 `whoami` 与 `get_job`。信箱收到精确 job ID 后，要求原件的实例、工作区、收件人及 `task-mailbox:original-job` 回程一致，并经本机 `/run/multica-mailbox-project.sock` 读取 UUID 对应的原生项目归属。新项目在原生归属确认后可读。项目不存在、归属证据不可用或原件越界时统一返回 `NOT_FOUND`。恢复或撤销通过移除私有读授权配置并重启信箱完成。上线需核对允许范围、越权拒绝、项目查询失败时关闭读取，以及原 OAuth 发现与原用户身份。
 
@@ -167,7 +202,7 @@ systemd 的进程重启只恢复信箱服务，不触发任务执行，也不拉
 
 新路由或服务失败时，保全 SQLite、OAuth 状态和脱敏证据，停止受影响的新配置步骤。仅撤回本次新增的服务／路由，不删除既有 Gitee 或业务资源，不迁移 UNKNOWN 任务或更换执行入口。认证明确失败时保留原因，由原身份配置负责人处理。
 
-信箱切到 PostgreSQL 后，只有确认 PostgreSQL 没有新增信箱提交时才可直接恢复原 SQLite 信箱。已有新增信箱提交时，以 PostgreSQL 为权威。需要切回时按 [ADR-001](decisions/001-task-collaboration-platform.md#切换过程)先停写，完成回迁、摘要和游标核对，并验证原 SQLite 页预算。平台观测数据保留在 PostgreSQL。
+历史跨引擎回退（2026-11-14）：信箱切到 PostgreSQL 后，只有确认 PostgreSQL 没有新增信箱提交时才可直接恢复原 SQLite 信箱。已有新增信箱提交时，以 PostgreSQL 为权威。需要切回时按 [ADR-001](decisions/001-task-collaboration-platform.md#切换过程)先停写，完成回迁、摘要和游标核对，并验证原 SQLite 页预算。平台观测数据保留在 PostgreSQL。
 
 ### 标准请示回报
 
