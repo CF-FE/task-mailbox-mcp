@@ -5,7 +5,7 @@
 - 唯一项目维护仓固定为 `CF-FE/task-mailbox-mcp`：本项目代码、文档、Skill、插件、配置模板与 Issue 均在此维护；写入前核对 origin 和准确仓库引用。个人 `create-network-sh` 的部署整合目录仅保留历史副本与来源记录，不从本地 cwd 推定新维护落点。
 - 称呼用户为“公子”或“您”。先读 README、SPEC；部署与状态分别以 `docs/deployment.md`、`docs/verification.md` 为准。
 - 本服务是确定性持久信箱。保持任务收发与执行分离，不隐式加入 shell、Herdr 控制、Agent 调用、后台拉取或自动唤醒；新增执行能力须有明确任务范围。
-- 公子于 2026-11-20 确认云端 G8 的已认证账号默认有全部现有和后续项目的最高业务读写权限，可向各 Multica 工作区现任协调员交办。全项目 MCP 授权见[部署约定](docs/deployment.md#mcp-全项目授权)，协作规范由 `CF-FE/multica-4-dot` 的 `skills/workspace-coordination/SKILL.md` 维护。机器原生观测、各方自报和负责人验收分别按实际来源入账。
+- 公子于 2026-11-20 确认云端 G8 的已认证账号默认有全部现有和后续项目的最高业务读写权限，可向各 Multica 工作区现任协调员交办。全项目 MCP 授权见[部署约定](docs/deployment.md#mcp-全项目授权)，协作规范由 `CF-FE/workflow-by-multica` 的 `skills/workspace-coordination/SKILL.md` 维护。机器原生观测、各方自报和负责人验收分别按实际来源入账。
 - 派发、跟进和验收沿原 Multica Issue 核读。Task Mailbox 按原 job、回程和结果版本对账。旧任务的 `tracking` 随历史原件留存，相关格式见 [旧版追踪契约](docs/projects.md#历史-github-projects-关联契约)。
 - 同一任务使用原 `job_id` 对账，稳定事件 ID 用于重传去重；冲突拒绝、不覆盖，`UNKNOWN` 不自动重跑。取消请求、实际停止、结果报告、读取确认与业务验收分别记录。
 - SQLite 仅放本机持久磁盘；任务变更与事件在同一事务内提交。结果、小任务和校验边界由 Store 维护；认证与外部输入边界由 MCP 服务维护。
